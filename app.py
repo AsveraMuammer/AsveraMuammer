@@ -2,10 +2,16 @@ import os
 import psycopg2
 from psycopg2.extras import DictCursor
 from datetime import date
-from flask import Flask, request, redirect, render_template_string
+from flask import Flask, request, redirect, render_template_string, session, url_for
+from functools import wraps
 
 app = Flask(__name__)
+app.secret_key = 'asvera_gizli_anahtar_123' # Oturum güvenliği için
 DATABASE_URL = os.environ.get('DATABASE_URL')
+
+# --- ŞİFRE AYARI ---
+KULLANICI_ADI = "admin"
+SIFRE = "Asvera2026!"
 
 if DATABASE_URL and DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
@@ -18,54 +24,60 @@ def init_db():
     conn = get_db()
     c = conn.cursor()
     c.execute('''
-    CREATE TABLE IF NOT EXISTS urunler (
-        id SERIAL PRIMARY KEY, kod TEXT UNIQUE, ad TEXT, birim TEXT,
-        alis_fiyat REAL DEFAULT 0, satis_fiyat REAL DEFAULT 0, stok REAL DEFAULT 0
-    );
-    CREATE TABLE IF NOT EXISTS cariler (
-        id SERIAL PRIMARY KEY, kod TEXT UNIQUE, ad TEXT, tip TEXT,
-        iskonto_orani REAL DEFAULT 0, telefon TEXT, email TEXT
-    );
-    CREATE TABLE IF NOT EXISTS faturalar (
-        id SERIAL PRIMARY KEY, no TEXT UNIQUE, tarih TEXT, cari_id INTEGER, tip TEXT, toplam REAL DEFAULT 0
-    );
-    CREATE TABLE IF NOT EXISTS fatura_kalemleri (
-        id SERIAL PRIMARY KEY, fatura_id INTEGER, urun_id INTEGER,
-        miktar REAL, birim_fiyat REAL, kdv_orani REAL DEFAULT 20
-    );
-    CREATE TABLE IF NOT EXISTS kasa (
-        id SERIAL PRIMARY KEY, ad TEXT UNIQUE, bakiye REAL DEFAULT 0
-    );
-    CREATE TABLE IF NOT EXISTS banka (
-        id SERIAL PRIMARY KEY, ad TEXT UNIQUE, iban TEXT, bakiye REAL DEFAULT 0
-    );
-    CREATE TABLE IF NOT EXISTS tahsilat (
-        id SERIAL PRIMARY KEY, cari_id INTEGER, tarih TEXT, tutar REAL, tip TEXT,
-        kasa_id INTEGER, banka_id INTEGER, aciklama TEXT
-    );
-    CREATE TABLE IF NOT EXISTS odeme (
-        id SERIAL PRIMARY KEY, cari_id INTEGER, tarih TEXT, tutar REAL, tip TEXT,
-        kasa_id INTEGER, banka_id INTEGER, aciklama TEXT
-    );
+    CREATE TABLE IF NOT EXISTS urunler (id SERIAL PRIMARY KEY, kod TEXT UNIQUE, ad TEXT, birim TEXT, alis_fiyat REAL DEFAULT 0, satis_fiyat REAL DEFAULT 0, stok REAL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS cariler (id SERIAL PRIMARY KEY, kod TEXT UNIQUE, ad TEXT, tip TEXT, iskonto_orani REAL DEFAULT 0, telefon TEXT, email TEXT);
+    CREATE TABLE IF NOT EXISTS faturalar (id SERIAL PRIMARY KEY, no TEXT UNIQUE, tarih TEXT, cari_id INTEGER, tip TEXT, toplam REAL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS fatura_kalemleri (id SERIAL PRIMARY KEY, fatura_id INTEGER, urun_id INTEGER, miktar REAL, birim_fiyat REAL, kdv_orani REAL DEFAULT 20);
+    CREATE TABLE IF NOT EXISTS kasa (id SERIAL PRIMARY KEY, ad TEXT UNIQUE, bakiye REAL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS banka (id SERIAL PRIMARY KEY, ad TEXT UNIQUE, iban TEXT, bakiye REAL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS tahsilat (id SERIAL PRIMARY KEY, cari_id INTEGER, tarih TEXT, tutar REAL, tip TEXT, kasa_id INTEGER, banka_id INTEGER, aciklama TEXT);
+    CREATE TABLE IF NOT EXISTS odeme (id SERIAL PRIMARY KEY, cari_id INTEGER, tarih TEXT, tutar REAL, tip TEXT, kasa_id INTEGER, banka_id INTEGER, aciklama TEXT);
     ''')
-    conn.commit()
-    c.close()
-    conn.close()
+    conn.commit(); c.close(); conn.close()
 
 try:
     init_db()
 except Exception as e:
     print(f"Veritabanı hatası: {e}")
 
+# --- GİRİŞ KONTROLÜ İÇİN YARDIMCI FONKSİYON ---
+def login_required(f):
+    @wraps(f)
+    def decorated_function(*args, **kwargs):
+        if not session.get('logged_in'):
+            return redirect(url_for('login'))
+        return f(*args, **kwargs)
+    return decorated_function
+
 BASE = """
 <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ASVERA</title>
-<style>body{font-family:Arial;margin:12px;background:#f7f7f7}nav{background:#222;padding:10px;border-radius:6px;margin-bottom:12px}nav a{color:#fff;margin-right:14px;text-decoration:none;font-size:14px}h1,h2{color:#222}table{border-collapse:collapse;width:100%;margin-top:8px;background:#fff;font-size:13px}th,td{border:1px solid #ddd;padding:6px;text-align:left}th{background:#eee}input,select{padding:6px;margin:3px 0;width:100%;box-sizing:border-box}button{padding:8px 14px;background:#007bff;color:#fff;border:none;cursor:pointer;margin:4px 4px 4px 0;border-radius:4px}.card{background:#fff;padding:12px;border-radius:6px;margin-bottom:14px}.pos{color:#0a7d00;font-weight:bold}.neg{color:#c00;font-weight:bold}.row{display:flex;gap:8px;flex-wrap:wrap}.row>div{flex:1;min-width:180px}</style></head><body>
-<nav><a href="/">Ana</a><a href="/urunler">Ürünler</a><a href="/cariler">Cariler</a><a href="/faturalar">Faturalar</a><a href="/kasa">Kasa/Banka</a><a href="/tahsilat">Tahsilat</a><a href="/odeme">Ödeme</a></nav>{{ content|safe }}</body></html>
+<style>body{font-family:Arial;margin:12px;background:#f7f7f7}nav{background:#222;padding:10px;border-radius:6px;margin-bottom:12px}nav a{color:#fff;margin-right:14px;text-decoration:none;font-size:14px}nav a.cikis{float:right;background:#dc3545;padding:2px 8px;border-radius:4px}h1,h2{color:#222}table{border-collapse:collapse;width:100%;margin-top:8px;background:#fff;font-size:13px}th,td{border:1px solid #ddd;padding:6px;text-align:left}th{background:#eee}input,select{padding:6px;margin:3px 0;width:100%;box-sizing:border-box}button{padding:8px 14px;background:#007bff;color:#fff;border:none;cursor:pointer;margin:4px 4px 4px 0;border-radius:4px}.card{background:#fff;padding:12px;border-radius:6px;margin-bottom:14px}.pos{color:#0a7d00;font-weight:bold}.neg{color:#c00;font-weight:bold}.row{display:flex;gap:8px;flex-wrap:wrap}.row>div{flex:1;min-width:180px}</style></head><body>
+{% if session.get('logged_in') %}
+<nav><a href="/">Ana</a><a href="/urunler">Ürünler</a><a href="/cariler">Cariler</a><a href="/faturalar">Faturalar</a><a href="/kasa">Kasa/Banka</a><a href="/tahsilat">Tahsilat</a><a href="/odeme">Ödeme</a><a href="/cikis" class="cikis">Çıkış Yap</a></nav>
+{% endif %}
+{{ content|safe }}</body></html>
 """
 
 def page(content): return render_template_string(BASE, content=content)
 
+@app.route('/login', methods=['GET', 'POST'])
+def login():
+    hata = ""
+    if request.method == 'POST':
+        if request.form['kullanici'] == KULLANICI_ADI and request.form['sifre'] == SIFRE:
+            session['logged_in'] = True
+            return redirect('/')
+        else:
+            hata = "<p style='color:red'>Kullanıcı adı veya şifre yanlış!</p>"
+    return page(f"<div class='card' style='max-width:400px;margin:100px auto;'><h2>ASVERA Giriş</h2>{hata}<form method='post'><div>Kullanıcı Adı<input name='kullanici' required></div><div>Şifre<input type='password' name='sifre' required></div><button type='submit'>Giriş Yap</button></form></div>")
+
+@app.route('/cikis')
+def cikis():
+    session.pop('logged_in', None)
+    return redirect('/login')
+
 @app.route('/')
+@login_required
 def index():
     conn = get_db(); c = conn.cursor()
     c.execute("SELECT COUNT(*) FROM urunler"); urun_say = c.fetchone()[0]
@@ -77,6 +89,7 @@ def index():
     return page(f"<h1>ASVERA Ön Muhasebe</h1><div class='card'><p>Ürün: <b>{urun_say}</b> | Cari: <b>{cari_say}</b> | Fatura: <b>{fatura_say}</b></p><p>Kasa: <b>{kasa_top:,.2f} TL</b> | Banka: <b>{banka_top:,.2f} TL</b></p></div><div class='card'><a href='/urunler'><button>Ürünler</button></a><a href='/cariler'><button>Cariler</button></a><a href='/faturalar'><button>Faturalar</button></a><a href='/kasa'><button>Kasa/Banka</button></a><a href='/tahsilat'><button>Tahsilat</button></a><a href='/odeme'><button>Ödeme</button></a></div>")
 
 @app.route('/urunler', methods=['GET','POST'])
+@login_required
 def urunler():
     conn = get_db(); c = conn.cursor()
     if request.method == 'POST':
@@ -92,6 +105,7 @@ def urunler():
     return page(f"<h2>Ürünler</h2><div class='card'><form method='post'><div class='row'><div>Kod<input name='kod' required></div><div>Ad<input name='ad' required></div><div>Birim<input name='birim' value='ADET'></div></div><div class='row'><div>Alış<input name='alis_fiyat' type='number' step='0.01' value='0'></div><div>Satış<input name='satis_fiyat' type='number' step='0.01' value='0'></div><div>Stok<input name='stok' type='number' step='0.01' value='0'></div></div><button type='submit'>Ekle</button></form></div><table><tr><th>Kod</th><th>Ad</th><th>Birim</th><th>Alış</th><th>Satış</th><th>Stok</th></tr>{trs}</table>")
 
 @app.route('/cariler', methods=['GET','POST'])
+@login_required
 def cariler():
     conn = get_db(); c = conn.cursor()
     if request.method == 'POST':
@@ -118,6 +132,7 @@ def cariler():
     return page(f"<h2>Cariler</h2><div class='card'><form method='post'><div class='row'><div>Kod<input name='kod' required></div><div>Ad<input name='ad' required></div><div>Tip<select name='tip'><option value='musteri'>Müşteri</option><option value='tedarikci'>Tedarikçi</option></select></div></div><div class='row'><div>İskonto %<input name='iskonto_orani' type='number' step='0.01' value='0'></div><div>Telefon<input name='telefon'></div><div>Email<input name='email' type='email'></div></div><button type='submit'>Ekle</button></form></div><table><tr><th>Kod</th><th>Ad</th><th>Tip</th><th>İskonto</th><th>Bakiye</th><th></th></tr>{trs}</table>")
 
 @app.route('/faturalar')
+@login_required
 def faturalar():
     conn = get_db(); c = conn.cursor()
     c.execute("SELECT f.*, c.ad as cari_ad, c.kod as cari_kod FROM faturalar f JOIN cariler c ON c.id=f.cari_id ORDER BY f.id DESC"); rows = c.fetchall()
@@ -126,6 +141,7 @@ def faturalar():
     return page(f"<h2>Faturalar</h2><div class='card'><a href='/fatura/yeni'><button>Yeni Fatura Kes</button></a></div><table><tr><th>No</th><th>Tarih</th><th>Tip</th><th>Cari</th><th>Toplam</th><th></th></tr>{trs}</table>")
 
 @app.route('/fatura/yeni', methods=['GET','POST'])
+@login_required
 def fatura_yeni():
     conn = get_db(); c = conn.cursor()
     if request.method == 'POST':
@@ -160,6 +176,7 @@ def fatura_yeni():
     return page(f"<h2>Yeni Fatura</h2><div class='card'><form method='post'><div class='row'><div>Tip<select name='tip'><option value='satis'>Satış</option><option value='alis'>Alış</option></select></div><div>Tarih<input type='date' name='tarih' value='{date.today().isoformat()}' required></div><div>Cari<select name='cari_id' required>{cari_opts}</select></div></div><hr><div id='kalemler'></div><button type='button' onclick=\"satirEkle()\">+ Kalem Ekle</button><hr><button type='submit'>Kaydet</button></form></div><script>const urunOpts = `{urun_opts}`; function satirEkle(){{const div=document.createElement('div');div.className='row';div.innerHTML=`<div>Ürün<select name='urun_id'>${{urunOpts}}</select></div><div>Miktar<input name='miktar' type='number' step='0.01' value='1'></div><div>Birim Fiyat<input name='birim_fiyat' type='number' step='0.01' value='0'></div><div>KDV %<input name='kdv' type='number' step='0.01' value='20'></div>`;document.getElementById('kalemler').appendChild(div);}} satirEkle();</script>")
 
 @app.route('/fatura/<int:fid>')
+@login_required
 def fatura_detay(fid):
     conn = get_db(); c = conn.cursor()
     c.execute("SELECT f.*, c.ad as cari_ad, c.kod as cari_kod FROM faturalar f JOIN cariler c ON c.id=f.cari_id WHERE f.id=%s",(fid,)); f = c.fetchone()
@@ -170,6 +187,7 @@ def fatura_detay(fid):
     return page(f"<h2>Fatura {f['no']}</h2><div class='card'><p><b>Tarih:</b> {f['tarih']} | <b>Tip:</b> {f['tip']} | <b>Cari:</b> {f['cari_kod']} - {f['cari_ad']}</p><p><b>Toplam:</b> {f['toplam']:,.2f} TL</p></div><table><tr><th>Kod</th><th>Ürün</th><th>Miktar</th><th>Fiyat</th><th>KDV</th><th>Toplam</th></tr>{trs}</table><br><a href='/faturalar'><button>Geri</button></a>")
 
 @app.route('/kasa', methods=['GET','POST'])
+@login_required
 def kasa():
     conn = get_db(); c = conn.cursor()
     if request.method == 'POST':
@@ -185,6 +203,7 @@ def kasa():
     return page(f"<h2>Kasa / Banka</h2><div class='card'><form method='post'><div class='row'><div>Tip<select name='tip'><option value='kasa'>Kasa</option><option value='banka'>Banka</option></select></div><div>Ad<input name='ad' required></div><div>IBAN (banka)<input name='iban'></div><div>Bakiye<input name='bakiye' type='number' step='0.01' value='0'></div></div><button type='submit'>Ekle</button></form></div><h3>Kasalar</h3><table><tr><th>Ad</th><th>Bakiye</th></tr>{k_tr}</table><h3>Bankalar</h3><table><tr><th>Ad</th><th>IBAN</th><th>Bakiye</th></tr>{b_tr}</table>")
 
 @app.route('/tahsilat', methods=['GET','POST'])
+@login_required
 def tahsilat():
     conn = get_db(); c = conn.cursor()
     if request.method == 'POST':
@@ -208,6 +227,7 @@ def tahsilat():
     return page(f"<h2>Tahsilat (Müşteriden Para Aldık)</h2><div class='card'><form method='post'><div class='row'><div>Müşteri<select name='cari_id' required>{m_opts}</select></div><div>Tarih<input type='date' name='tarih' value='{date.today().isoformat()}' required></div><div>Tutar<input name='tutar' type='number' step='0.01' required></div><div>Tip<select name='tip'><option value='nakit'>Nakit</option><option value='havale'>Havale</option><option value='cek'>Çek</option><option value='senet'>Senet</option></select></div></div><div class='row'><div>Kasa<select name='kasa_id'><option value=''>-</option>{k_opts}</select></div><div>Banka<select name='banka_id'><option value=''>-</option>{b_opts}</select></div><div>Açıklama<input name='aciklama'></div></div><button type='submit'>Tahsilat Ekle</button></form></div><table><tr><th>Tarih</th><th>Cari</th><th>Tutar</th><th>Tip</th><th>Kasa/Banka</th></tr>{trs}</table>")
 
 @app.route('/odeme', methods=['GET','POST'])
+@login_required
 def odeme():
     conn = get_db(); c = conn.cursor()
     if request.method == 'POST':
@@ -240,6 +260,7 @@ def odeme():
     return page(f"<h2>Ödeme (Tedarikçiye Para Verdik)</h2><div class='card'><form method='post'><div class='row'><div>Tedarikçi<select name='cari_id' required>{t_opts}</select></div><div>Tarih<input type='date' name='tarih' value='{date.today().isoformat()}' required></div><div>Tutar<input name='tutar' type='number' step='0.01' required></div><div>Tip<select name='tip'><option value='nakit'>Nakit</option><option value='havale'>Havale</option><option value='cek'>Çek</option><option value='senet'>Senet</option></select></div></div><div class='row'><div>Kasa<select name='kasa_id'><option value=''>-</option>{k_opts}</select></div><div>Banka<select name='banka_id'><option value=''>-</option>{b_opts}</select></div><div>Açıklama<input name='aciklama'></div></div><button type='submit'>Ödeme Ekle</button></form></div><table><tr><th>Tarih</th><th>Cari</th><th>Tutar</th><th>Tip</th><th>Kasa/Banka</th></tr>{trs}</table>")
 
 @app.route('/cariler/<int:cid>/ekstre')
+@login_required
 def cari_ekstre(cid):
     conn = get_db(); c = conn.cursor()
     c.execute("SELECT * FROM cariler WHERE id=%s",(cid,)); cari = c.fetchone()

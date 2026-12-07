@@ -35,11 +35,14 @@ def init_db():
     CREATE TABLE IF NOT EXISTS tahsilat (id SERIAL PRIMARY KEY, cari_id INTEGER, tarih TEXT, tutar REAL, tip TEXT, kasa_id INTEGER, banka_id INTEGER, aciklama TEXT);
     CREATE TABLE IF NOT EXISTS odeme (id SERIAL PRIMARY KEY, cari_id INTEGER, tarih TEXT, tutar REAL, tip TEXT, kasa_id INTEGER, banka_id INTEGER, aciklama TEXT);
     ''')
+    
     # Varsayılan şirket ve şube ekle (eğer yoksa)
     c.execute("INSERT INTO sirketler (ad) VALUES ('ASVERA TİCARET') ON CONFLICT (ad) DO NOTHING;")
     c.execute("SELECT id FROM sirketler WHERE ad='ASVERA TİCARET';")
-    sirket_id = c.fetchone()['id']
-    c.execute("INSERT INTO subeler (sirket_id, ad) VALUES (%s, 'MERKEZ') ON CONFLICT DO NOTHING;", (sirket_id,))
+    row = c.fetchone()
+    if row:
+        sirket_id = row['id']
+        c.execute("INSERT INTO subeler (sirket_id, ad) VALUES (%s, 'MERKEZ') ON CONFLICT DO NOTHING;", (sirket_id,))
     
     conn.commit(); c.close(); conn.close()
 
@@ -137,8 +140,12 @@ def login():
         else:
             hata = "<p style='color:#e74c3c;font-size:13px;margin-bottom:10px;'>Kullanıcı adı veya şifre yanlış!</p>"
     
-    sirketler = c.execute("SELECT * FROM sirketler").fetchall()
-    subeler = c.execute("SELECT * FROM subeler").fetchall()
+    c.execute("SELECT * FROM sirketler")
+    sirketler = c.fetchall()
+    
+    c.execute("SELECT * FROM subeler")
+    subeler = c.fetchall()
+    
     c.close(); conn.close()
     
     s_opts = "".join(f"<option value='{s['ad']}'>{s['ad']}</option>" for s in sirketler)
@@ -172,11 +179,22 @@ def cikis():
 @login_required
 def index():
     conn = get_db(); c = conn.cursor()
-    urun_say = c.execute("SELECT COUNT(*) FROM urunler").fetchone()[0]
-    cari_say = c.execute("SELECT COUNT(*) FROM cariler").fetchone()[0]
-    fatura_say = c.execute("SELECT COUNT(*) FROM faturalar").fetchone()[0]
-    kasa_top = c.execute("SELECT COALESCE(SUM(bakiye),0) FROM kasa").fetchone()[0]
-    banka_top = c.execute("SELECT COALESCE(SUM(bakiye),0) FROM banka").fetchone()[0]
+    
+    c.execute("SELECT COUNT(*) FROM urunler")
+    urun_say = c.fetchone()[0]
+    
+    c.execute("SELECT COUNT(*) FROM cariler")
+    cari_say = c.fetchone()[0]
+    
+    c.execute("SELECT COUNT(*) FROM faturalar")
+    fatura_say = c.fetchone()[0]
+    
+    c.execute("SELECT COALESCE(SUM(bakiye),0) FROM kasa")
+    kasa_top = c.fetchone()[0]
+    
+    c.execute("SELECT COALESCE(SUM(bakiye),0) FROM banka")
+    banka_top = c.fetchone()[0]
+    
     c.close(); conn.close()
     
     html = f"""
@@ -205,8 +223,6 @@ def index():
     """
     return page(html)
 
-# --- AŞAĞIDAKİ ROTALAR AYNI KALACAK (ÜRÜNLER, CARİLER, FATURALAR, KASA, TAHSİLAT, ÖDEME) ---
-
 @app.route('/urunler', methods=['GET','POST'])
 @login_required
 def urunler():
@@ -218,8 +234,11 @@ def urunler():
         except Exception as e:
             conn.close(); return page(f"<div class='container'><div class='card'><b>Hata:</b> {e} <br><a href='/urunler'>Geri</a></div></div>")
         c.close(); conn.close(); return redirect('/urunler')
-    rows = c.execute("SELECT * FROM urunler ORDER BY kod").fetchall()
+    
+    c.execute("SELECT * FROM urunler ORDER BY kod")
+    rows = c.fetchall()
     c.close(); conn.close()
+    
     trs = "".join(f"<tr><td>{r['kod']}</td><td>{r['ad']}</td><td>{r['birim']}</td><td>{r['alis_fiyat']:.2f}</td><td>{r['satis_fiyat']:.2f}</td><td>{r['stok']:.2f}</td></tr>" for r in rows)
     html = f"""
     <div class="header-title">Ürün / Stok Kartları</div>
@@ -245,16 +264,29 @@ def cariler():
         except Exception as e:
             conn.close(); return page(f"<div class='container'><div class='card'><b>Hata:</b> {e} <br><a href='/cariler'>Geri</a></div></div>")
         c.close(); conn.close(); return redirect('/cariler')
-    rows = c.execute("SELECT * FROM cariler ORDER BY kod").fetchall()
+    
+    c.execute("SELECT * FROM cariler ORDER BY kod")
+    rows = c.fetchall()
+    
     data = []
     for r in rows:
         cid = r['id']
-        satis = c.execute("SELECT COALESCE(SUM(toplam),0) FROM faturalar WHERE cari_id=%s AND tip='satis'",(cid,)).fetchone()[0]
-        alis = c.execute("SELECT COALESCE(SUM(toplam),0) FROM faturalar WHERE cari_id=%s AND tip='alis'",(cid,)).fetchone()[0]
-        tah = c.execute("SELECT COALESCE(SUM(tutar),0) FROM tahsilat WHERE cari_id=%s",(cid,)).fetchone()[0]
-        ode = c.execute("SELECT COALESCE(SUM(tutar),0) FROM odeme WHERE cari_id=%s",(cid,)).fetchone()[0]
+        c.execute("SELECT COALESCE(SUM(toplam),0) FROM faturalar WHERE cari_id=%s AND tip='satis'",(cid,))
+        satis = c.fetchone()[0]
+        
+        c.execute("SELECT COALESCE(SUM(toplam),0) FROM faturalar WHERE cari_id=%s AND tip='alis'",(cid,))
+        alis = c.fetchone()[0]
+        
+        c.execute("SELECT COALESCE(SUM(tutar),0) FROM tahsilat WHERE cari_id=%s",(cid,))
+        tah = c.fetchone()[0]
+        
+        c.execute("SELECT COALESCE(SUM(tutar),0) FROM odeme WHERE cari_id=%s",(cid,))
+        ode = c.fetchone()[0]
+        
         data.append((r, (satis + ode) - (alis + tah)))
+        
     c.close(); conn.close()
+    
     trs = ""
     for r, bak in data:
         cls = 'pos' if bak >= 0 else 'neg'
@@ -277,7 +309,8 @@ def cariler():
 @login_required
 def faturalar():
     conn = get_db(); c = conn.cursor()
-    rows = c.execute("SELECT f.*, c.ad as cari_ad, c.kod as cari_kod FROM faturalar f JOIN cariler c ON c.id=f.cari_id ORDER BY f.id DESC").fetchall()
+    c.execute("SELECT f.*, c.ad as cari_ad, c.kod as cari_kod FROM faturalar f JOIN cariler c ON c.id=f.cari_id ORDER BY f.id DESC")
+    rows = c.fetchall()
     c.close(); conn.close()
     trs = "".join(f"<tr><td>{r['no']}</td><td>{r['tarih']}</td><td>{r['tip'].upper()}</td><td>{r['cari_kod']} - {r['cari_ad']}</td><td>{r['toplam']:,.2f}</td><td><a href='/fatura/{r['id']}'>Detay</a></td></tr>" for r in rows)
     html = f"""
@@ -300,25 +333,37 @@ def fatura_yeni():
         kalemler = []
         for i in range(len(urun_ids)):
             uid = int(urun_ids[i]); mik = float(miktarlar[i]); fiy = float(fiyatlar[i]); kdv = float(kdvs[i])
-            u = c.execute("SELECT * FROM urunler WHERE id=%s",(uid,)).fetchone()
+            c.execute("SELECT * FROM urunler WHERE id=%s",(uid,))
+            u = c.fetchone()
             if not u: c.close(); conn.close(); return page(f"<div class='container'><div class='card'>Ürün bulunamadı: {uid}</div></div>")
             if tip == 'satis' and mik > u['stok']: c.close(); conn.close(); return page(f"<div class='container'><div class='card'><b>Yetersiz stok:</b> {u['kod']} (mevcut {u['stok']}, istenen {mik})<br><a href='/fatura/yeni'>Geri</a></div></div>")
             kalemler.append((uid, mik, fiy, kdv))
         ara = sum(m*f*(1+k/100) for _,m,f,k in kalemler)
-        cari = c.execute("SELECT * FROM cariler WHERE id=%s",(cari_id,)).fetchone()
+        c.execute("SELECT * FROM cariler WHERE id=%s",(cari_id,))
+        cari = c.fetchone()
         isk = cari['iskonto_orani'] if (tip == 'satis' and cari) else 0
         toplam = ara * (1 - isk/100)
-        count = c.execute("SELECT COUNT(*)+1 FROM faturalar").fetchone()[0]
+        
+        c.execute("SELECT COUNT(*)+1 FROM faturalar")
+        count = c.fetchone()[0]
+        
         no = f"{tip.upper()[:3]}-{date.today().strftime('%Y%m%d')}-{count:04d}"
-        fid = c.execute("INSERT INTO faturalar(no,tarih,cari_id,tip,toplam) VALUES (%s,%s,%s,%s,%s) RETURNING id", (no, tarih, cari_id, tip, toplam)).fetchone()['id']
+        
+        c.execute("INSERT INTO faturalar(no,tarih,cari_id,tip,toplam) VALUES (%s,%s,%s,%s,%s) RETURNING id", (no, tarih, cari_id, tip, toplam))
+        fid = c.fetchone()['id']
+        
         for uid, mik, fiy, kdv in kalemler:
             c.execute("INSERT INTO fatura_kalemleri(fatura_id,urun_id,miktar,birim_fiyat,kdv_orani) VALUES (%s,%s,%s,%s,%s)", (fid, uid, mik, fiy, kdv))
             if tip == 'satis': c.execute("UPDATE urunler SET stok=stok-%s WHERE id=%s",(mik,uid))
             else: c.execute("UPDATE urunler SET stok=stok+%s WHERE id=%s",(mik,uid))
         conn.commit(); c.close(); conn.close(); return redirect('/faturalar')
     
-    urun_rows = c.execute("SELECT * FROM urunler ORDER BY kod").fetchall()
-    cari_rows = c.execute("SELECT * FROM cariler ORDER BY kod").fetchall()
+    c.execute("SELECT * FROM urunler ORDER BY kod")
+    urun_rows = c.fetchall()
+    
+    c.execute("SELECT * FROM cariler ORDER BY kod")
+    cari_rows = c.fetchall()
+    
     c.close(); conn.close()
     urun_opts = "".join(f"<option value='{u['id']}'>{u['kod']} - {u['ad']} (Stok: {u['stok']})</option>" for u in urun_rows)
     cari_opts = "".join(f"<option value='{c['id']}'>{c['kod']} - {c['ad']}</option>" for c in cari_rows)
@@ -361,8 +406,13 @@ def fatura_yeni():
 @login_required
 def fatura_detay(fid):
     conn = get_db(); c = conn.cursor()
-    f = c.execute("SELECT f.*, c.ad as cari_ad, c.kod as cari_kod FROM faturalar f JOIN cariler c ON c.id=f.cari_id WHERE f.id=%s",(fid,)).fetchone()
-    kalemler = c.execute("SELECT k.*, u.kod as ukod, u.ad as uad FROM fatura_kalemleri k JOIN urunler u ON u.id=k.urun_id WHERE k.fatura_id=%s",(fid,)).fetchall()
+    
+    c.execute("SELECT f.*, c.ad as cari_ad, c.kod as cari_kod FROM faturalar f JOIN cariler c ON c.id=f.cari_id WHERE f.id=%s",(fid,))
+    f = c.fetchone()
+    
+    c.execute("SELECT k.*, u.kod as ukod, u.ad as uad FROM fatura_kalemleri k JOIN urunler u ON u.id=k.urun_id WHERE k.fatura_id=%s",(fid,))
+    kalemler = c.fetchall()
+    
     c.close(); conn.close()
     if not f: return page("<div class='container'><div class='card'>Fatura yok</div></div>")
     trs = "".join(f"<tr><td>{k['ukod']}</td><td>{k['uad']}</td><td>{k['miktar']}</td><td>{k['birim_fiyat']:.2f}</td><td>{k['kdv_orani']}%</td><td>{(k['miktar']*k['birim_fiyat']*(1+k['kdv_orani']/100)):.2f}</td></tr>" for k in kalemler)
@@ -397,7 +447,14 @@ def kasa():
             conn.commit()
         except Exception as e: c.close(); conn.close(); return page(f"<div class='container'><div class='card'>Hata: {e} <a href='/kasa'>Geri</a></div></div>")
         c.close(); conn.close(); return redirect('/kasa')
-    kasalar = c.execute("SELECT * FROM kasa ORDER BY ad").fetchall(); bankalar = c.execute("SELECT * FROM banka ORDER BY ad").fetchall(); c.close(); conn.close()
+    
+    c.execute("SELECT * FROM kasa ORDER BY ad")
+    kasalar = c.fetchall()
+    
+    c.execute("SELECT * FROM banka ORDER BY ad")
+    bankalar = c.fetchall()
+    
+    c.close(); conn.close()
     k_tr = "".join(f"<tr><td>{k['ad']}</td><td>{k['bakiye']:,.2f}</td></tr>" for k in kasalar); b_tr = "".join(f"<tr><td>{b['ad']}</td><td>{b['iban'] or '-'}</td><td>{b['bakiye']:,.2f}</td></tr>" for b in bankalar)
     
     html = f"""
@@ -428,10 +485,19 @@ def tahsilat():
         if kasa_id: c.execute("UPDATE kasa SET bakiye=bakiye+%s WHERE id=%s",(tutar,kasa_id))
         if banka_id: c.execute("UPDATE banka SET bakiye=bakiye+%s WHERE id=%s",(tutar,banka_id))
         conn.commit(); c.close(); conn.close(); return redirect('/tahsilat')
-    rows = c.execute("SELECT t.*, c.ad as cari_ad, c.kod as cari_kod, k.ad as kasa_ad, b.ad as banka_ad FROM tahsilat t JOIN cariler c ON c.id=t.cari_id LEFT JOIN kasa k ON k.id=t.kasa_id LEFT JOIN banka b ON b.id=t.banka_id ORDER BY t.id DESC").fetchall()
-    musteriler = c.execute("SELECT * FROM cariler WHERE tip='musteri' ORDER BY kod").fetchall()
-    kasalar = c.execute("SELECT * FROM kasa ORDER BY ad").fetchall()
-    bankalar = c.execute("SELECT * FROM banka ORDER BY ad").fetchall()
+    
+    c.execute("SELECT t.*, c.ad as cari_ad, c.kod as cari_kod, k.ad as kasa_ad, b.ad as banka_ad FROM tahsilat t JOIN cariler c ON c.id=t.cari_id LEFT JOIN kasa k ON k.id=t.kasa_id LEFT JOIN banka b ON b.id=t.banka_id ORDER BY t.id DESC")
+    rows = c.fetchall()
+    
+    c.execute("SELECT * FROM cariler WHERE tip='musteri' ORDER BY kod")
+    musteriler = c.fetchall()
+    
+    c.execute("SELECT * FROM kasa ORDER BY ad")
+    kasalar = c.fetchall()
+    
+    c.execute("SELECT * FROM banka ORDER BY ad")
+    bankalar = c.fetchall()
+    
     c.close(); conn.close()
     m_opts = "".join(f"<option value='{m['id']}'>{m['kod']} - {m['ad']}</option>" for m in musteriler)
     k_opts = "".join(f"<option value='{k['id']}'>{k['ad']}</option>" for k in kasalar)
@@ -462,21 +528,32 @@ def odeme():
         if tutar <= 0: c.close(); conn.close(); return page("<div class='container'><div class='card'>Tutar 0'dan büyük olmalı. <a href='/odeme'>Geri</a></div></div>")
         uyari = ""
         if kasa_id:
-            kb = c.execute("SELECT bakiye FROM kasa WHERE id=%s",(kasa_id,)).fetchone()['bakiye']
+            c.execute("SELECT bakiye FROM kasa WHERE id=%s",(kasa_id,))
+            kb = c.fetchone()['bakiye']
             if kb < tutar: uyari = f"<div class='container'><div class='card neg'>Uyarı: Kasa bakiyesi yetersiz (mevcut {kb:.2f}). Yine de kaydedildi.</div></div>"
             c.execute("UPDATE kasa SET bakiye=bakiye-%s WHERE id=%s",(tutar,kasa_id))
         if banka_id:
-            bb = c.execute("SELECT bakiye FROM banka WHERE id=%s",(banka_id,)).fetchone()['bakiye']
+            c.execute("SELECT bakiye FROM banka WHERE id=%s",(banka_id,))
+            bb = c.fetchone()['bakiye']
             if bb < tutar: uyari = f"<div class='container'><div class='card neg'>Uyarı: Banka bakiyesi yetersiz (mevcut {bb:.2f}). Yine de kaydedildi.</div></div>"
             c.execute("UPDATE banka SET bakiye=bakiye-%s WHERE id=%s",(tutar,banka_id))
         c.execute("INSERT INTO odeme(cari_id,tarih,tutar,tip,kasa_id,banka_id,aciklama) VALUES (%s,%s,%s,%s,%s,%s,%s)", (request.form['cari_id'], request.form['tarih'], tutar, request.form['tip'], kasa_id, banka_id, request.form.get('aciklama','')))
         conn.commit(); c.close(); conn.close()
         if uyari: return page(uyari + "<div class='container'><div class='card'><a href='/odeme'>Geri</a></div></div>")
         return redirect('/odeme')
-    rows = c.execute("SELECT o.*, c.ad as cari_ad, c.kod as cari_kod, k.ad as kasa_ad, b.ad as banka_ad FROM odeme o JOIN cariler c ON c.id=o.cari_id LEFT JOIN kasa k ON k.id=o.kasa_id LEFT JOIN banka b ON b.id=o.banka_id ORDER BY o.id DESC").fetchall()
-    tedarikciler = c.execute("SELECT * FROM cariler WHERE tip='tedarikci' ORDER BY kod").fetchall()
-    kasalar = c.execute("SELECT * FROM kasa ORDER BY ad").fetchall()
-    bankalar = c.execute("SELECT * FROM banka ORDER BY ad").fetchall()
+    
+    c.execute("SELECT o.*, c.ad as cari_ad, c.kod as cari_kod, k.ad as kasa_ad, b.ad as banka_ad FROM odeme o JOIN cariler c ON c.id=o.cari_id LEFT JOIN kasa k ON k.id=o.kasa_id LEFT JOIN banka b ON b.id=o.banka_id ORDER BY o.id DESC")
+    rows = c.fetchall()
+    
+    c.execute("SELECT * FROM cariler WHERE tip='tedarikci' ORDER BY kod")
+    tedarikciler = c.fetchall()
+    
+    c.execute("SELECT * FROM kasa ORDER BY ad")
+    kasalar = c.fetchall()
+    
+    c.execute("SELECT * FROM banka ORDER BY ad")
+    bankalar = c.fetchall()
+    
     c.close(); conn.close()
     t_opts = "".join(f"<option value='{t['id']}'>{t['kod']} - {t['ad']}</option>" for t in tedarikciler)
     k_opts = "".join(f"<option value='{k['id']}'>{k['ad']}</option>" for k in kasalar)
@@ -500,13 +577,25 @@ def odeme():
 @login_required
 def cari_ekstre(cid):
     conn = get_db(); c = conn.cursor()
-    cari = c.execute("SELECT * FROM cariler WHERE id=%s",(cid,)).fetchone()
+    
+    c.execute("SELECT * FROM cariler WHERE id=%s",(cid,))
+    cari = c.fetchone()
+    
     if not cari: c.close(); conn.close(); return page("<div class='container'><div class='card'>Cari yok</div></div>")
     hareketler = []
-    for f in c.execute("SELECT * FROM faturalar WHERE cari_id=%s AND tip='satis'",(cid,)).fetchall(): hareketler.append((f['tarih'], 'Satış Faturası', f['no'], f['toplam'], 0))
-    for f in c.execute("SELECT * FROM faturalar WHERE cari_id=%s AND tip='alis'",(cid,)).fetchall(): hareketler.append((f['tarih'], 'Alış Faturası', f['no'], 0, f['toplam']))
-    for t in c.execute("SELECT * FROM tahsilat WHERE cari_id=%s",(cid,)).fetchall(): hareketler.append((t['tarih'], 'Tahsilat', t['aciklama'] or '-', 0, t['tutar']))
-    for o in c.execute("SELECT * FROM odeme WHERE cari_id=%s",(cid,)).fetchall(): hareketler.append((o['tarih'], 'Ödeme', o['aciklama'] or '-', o['tutar'], 0))
+    
+    c.execute("SELECT * FROM faturalar WHERE cari_id=%s AND tip='satis'",(cid,))
+    for f in c.fetchall(): hareketler.append((f['tarih'], 'Satış Faturası', f['no'], f['toplam'], 0))
+    
+    c.execute("SELECT * FROM faturalar WHERE cari_id=%s AND tip='alis'",(cid,))
+    for f in c.fetchall(): hareketler.append((f['tarih'], 'Alış Faturası', f['no'], 0, f['toplam']))
+    
+    c.execute("SELECT * FROM tahsilat WHERE cari_id=%s",(cid,))
+    for t in c.fetchall(): hareketler.append((t['tarih'], 'Tahsilat', t['aciklama'] or '-', 0, t['tutar']))
+    
+    c.execute("SELECT * FROM odeme WHERE cari_id=%s",(cid,))
+    for o in c.fetchall(): hareketler.append((o['tarih'], 'Ödeme', o['aciklama'] or '-', o['tutar'], 0))
+    
     hareketler.sort(key=lambda x: x[0])
     trs = ""; tb = 0; ta = 0
     for h in hareketler:

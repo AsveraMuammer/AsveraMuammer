@@ -25,7 +25,7 @@ def init_db():
     CREATE TABLE IF NOT EXISTS subeler (id SERIAL PRIMARY KEY, sirket_id INTEGER, ad TEXT);
     CREATE TABLE IF NOT EXISTS urunler (id SERIAL PRIMARY KEY, kod TEXT UNIQUE, ad TEXT, birim TEXT, alis_fiyat REAL DEFAULT 0, satis_fiyat REAL DEFAULT 0, stok REAL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS cariler (id SERIAL PRIMARY KEY, kod TEXT UNIQUE, ad TEXT, tip TEXT, iskonto_orani REAL DEFAULT 0, telefon TEXT, email TEXT, adres TEXT);
-    CREATE TABLE IF NOT EXISTS faturalar (id SERIAL PRIMARY KEY, no TEXT UNIQUE, tarih TEXT, cari_id INTEGER, tip TEXT, toplam REAL DEFAULT 0, vade_tarihi TEXT, doviz TEXT, kur REAL);
+    CREATE TABLE IF NOT EXISTS faturalar (id SERIAL PRIMARY KEY, no TEXT UNIQUE, tarih TEXT, cari_id INTEGER, tip TEXT, toplam REAL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS fatura_kalemleri (id SERIAL PRIMARY KEY, fatura_id INTEGER, urun_id INTEGER, miktar REAL, birim_fiyat REAL, kdv_orani REAL DEFAULT 20);
     CREATE TABLE IF NOT EXISTS kasa (id SERIAL PRIMARY KEY, ad TEXT UNIQUE, bakiye REAL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS banka (id SERIAL PRIMARY KEY, ad TEXT UNIQUE, iban TEXT, bakiye REAL DEFAULT 0);
@@ -35,7 +35,28 @@ def init_db():
     CREATE TABLE IF NOT EXISTS kullanicilar (id SERIAL PRIMARY KEY, kullanici_adi TEXT UNIQUE, sifre TEXT, rol TEXT, cari_id INTEGER);
     CREATE TABLE IF NOT EXISTS siparisler (id SERIAL PRIMARY KEY, cari_id INTEGER, tarih TEXT, durum TEXT DEFAULT 'bekliyor', toplam REAL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS siparis_kalemleri (id SERIAL PRIMARY KEY, siparis_id INTEGER, urun_id INTEGER, miktar REAL, birim_fiyat REAL);
+    
+    -- YENİ: STOK HAREKETLERİ TABLOSU
+    CREATE TABLE IF NOT EXISTS stok_hareketleri (
+        id SERIAL PRIMARY KEY, 
+        urun_id INTEGER, 
+        tarih TEXT, 
+        tip TEXT, 
+        belge_no TEXT, 
+        cari_id INTEGER,
+        giris REAL DEFAULT 0, 
+        cikis REAL DEFAULT 0, 
+        birim_fiyat REAL DEFAULT 0
+    );
     ''')
+    
+    # Eski tablolara yeni kolonlar ekleme (Eğer yoksa)
+    try: c.execute("ALTER TABLE faturalar ADD COLUMN IF NOT EXISTS vade_tarihi TEXT;")
+    except: pass
+    try: c.execute("ALTER TABLE faturalar ADD COLUMN IF NOT EXISTS doviz TEXT;")
+    except: pass
+    try: c.execute("ALTER TABLE faturalar ADD COLUMN IF NOT EXISTS kur REAL;")
+    except: pass
     
     c.execute("INSERT INTO sirketler (ad) VALUES ('ASVERA TİCARET') ON CONFLICT (ad) DO NOTHING;")
     c.execute("SELECT id FROM sirketler WHERE ad='ASVERA TİCARET';")
@@ -105,8 +126,8 @@ input[readonly] { background: #e9ecef; cursor: not-allowed; }
 .btn-sm { padding: 6px 12px; font-size: 12px; }
 .table-responsive { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; }
-th, td { padding: 12px 15px; text-align: left; border-bottom: 1px solid var(--border); font-size: 14px; }
-th { background: #f8f9fa; font-weight: 600; color: var(--gray); font-size: 12px; text-transform: uppercase; }
+th, td { padding: 12px 15px; text-align: left; border-bottom: 1px solid var(--border); font-size: 13px; }
+th { background: #f8f9fa; font-weight: 600; color: var(--gray); font-size: 11px; text-transform: uppercase; }
 tr:hover { background: #fcfcfc; }
 .dashboard-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 20px; }
 .stat-card { background: white; padding: 25px; border-radius: 12px; display: flex; align-items: center; gap: 20px; border: 1px solid var(--border); }
@@ -144,6 +165,7 @@ tr:hover { background: #fcfcfc; }
             <a href="/faturalar" class="menu-item {% if request.path == '/faturalar' %}active{% endif %}"><i class="fas fa-list"></i> <span>Fatura Listesi</span></a>
             <a href="/cariler" class="menu-item {% if request.path == '/cariler' %}active{% endif %}"><i class="fas fa-users"></i> <span>Cari Hesaplar</span></a>
             <a href="/urunler" class="menu-item {% if request.path == '/urunler' %}active{% endif %}"><i class="fas fa-box"></i> <span>Stok Kartları</span></a>
+            <a href="/stok/hareketler" class="menu-item {% if request.path == '/stok/hareketler' %}active{% endif %}"><i class="fas fa-exchange-alt"></i> <span>Stok Hareketleri</span></a>
             <a href="/kasa" class="menu-item {% if request.path == '/kasa' %}active{% endif %}"><i class="fas fa-wallet"></i> <span>Kasa / Banka</span></a>
             <a href="/tahsilat" class="menu-item {% if request.path == '/tahsilat' %}active{% endif %}"><i class="fas fa-hand-holding-usd"></i> <span>Tahsilat</span></a>
             <a href="/odeme" class="menu-item {% if request.path == '/odeme' %}active{% endif %}"><i class="fas fa-money-bill-wave"></i> <span>Ödeme</span></a>
@@ -227,7 +249,7 @@ def cikis():
 @app.route('/')
 @login_required
 def index():
-    if session.get('rol') != 'admin': return redirect('/bayi')
+    if session.get('rol') != 'admin': return redirect('/cikis')
     conn = get_db(); c = conn.cursor()
     c.execute("SELECT COUNT(*) FROM urunler"); urun = c.fetchone()[0]
     c.execute("SELECT COUNT(*) FROM cariler"); cari = c.fetchone()[0]
@@ -250,10 +272,38 @@ def index():
         </div>
     </div>""")
 
+# --- STOK HAREKETLERİ (YENİ) ---
+@app.route('/stok/hareketler')
+@login_required
+def stok_hareketler():
+    if session.get('rol') != 'admin': return redirect('/cikis')
+    conn = get_db(); c = conn.cursor()
+    c.execute('''
+        SELECT sh.*, u.kod as u_kod, u.ad as u_ad, ca.ad as cari_ad 
+        FROM stok_hareketleri sh 
+        JOIN urunler u ON u.id = sh.urun_id 
+        LEFT JOIN cariler ca ON ca.id = sh.cari_id
+        ORDER BY sh.id DESC LIMIT 500
+    ''')
+    rows = c.fetchall(); c.close(); conn.close()
+    
+    trs = ""
+    for r in rows:
+        tip_badge = "<span class='badge badge-success'>GİRİŞ</span>" if r['tip'] == 'giris' else "<span class='badge badge-danger'>ÇIKIŞ</span>"
+        cari_adi = r['cari_ad'] if r['cari_ad'] else '-'
+        trs += f"<tr><td>{r['tarih']}</td><td>{tip_badge}</td><td>{r['belge_no']}</td><td>{r['u_kod']} - {r['u_ad']}</td><td>{cari_adi}</td><td style='color:var(--success); font-weight:bold;'>{r['giris'] if r['giris']>0 else ''}</td><td style='color:var(--danger); font-weight:bold;'>{r['cikis'] if r['cikis']>0 else ''}</td><td>{r['birim_fiyat']:,.2f} TL</td></tr>"
+
+    return page(f"""
+    <div class="card-header"><h2 class="card-title"><i class="fas fa-exchange-alt"></i> Stok Hareketleri (Depo Logu)</h2></div>
+    <div class="card" style="padding:0; overflow:hidden;">
+        <div class="table-responsive"><table><tr><th>Tarih</th><th>İşlem</th><th>Belge No</th><th>Ürün</th><th>Cari</th><th>Giriş</th><th>Çıkış</th><th>Birim Fiyat</th></tr>{trs}</table></div>
+    </div>""")
+
+# --- SİPARİŞ YÖNETİMİ ---
 @app.route('/admin/siparisler')
 @login_required
 def admin_siparisler():
-    if session.get('rol') != 'admin': return redirect('/bayi')
+    if session.get('rol') != 'admin': return redirect('/cikis')
     conn = get_db(); c = conn.cursor()
     c.execute("SELECT s.*, c.ad as cari_ad FROM siparisler s JOIN cariler c ON c.id=s.cari_id ORDER BY s.id DESC")
     rows = c.fetchall(); c.close(); conn.close()
@@ -276,7 +326,7 @@ def admin_siparisler():
 @app.route('/admin/siparis_detay/<int:sid>')
 @login_required
 def admin_siparis_detay(sid):
-    if session.get('rol') != 'admin': return redirect('/bayi')
+    if session.get('rol') != 'admin': return redirect('/cikis')
     conn = get_db(); c = conn.cursor()
     c.execute("SELECT s.*, c.ad as cari_ad FROM siparisler s JOIN cariler c ON c.id=s.cari_id WHERE s.id=%s", (sid,))
     siparis = c.fetchone()
@@ -301,7 +351,7 @@ def admin_siparis_detay(sid):
 @app.route('/admin/siparis/faturala/<int:sid>')
 @login_required
 def admin_siparis_faturala(sid):
-    if session.get('rol') != 'admin': return redirect('/bayi')
+    if session.get('rol') != 'admin': return redirect('/cikis')
     conn = get_db(); c = conn.cursor()
     c.execute("SELECT * FROM siparisler WHERE id=%s AND durum='bekliyor'", (sid,)); siparis = c.fetchone()
     if not siparis: c.close(); conn.close(); return page("<div class='card'>Sipariş bulunamadı veya zaten işlenmiş.</div>")
@@ -315,6 +365,9 @@ def admin_siparis_faturala(sid):
     for k in kalemler:
         c.execute("INSERT INTO fatura_kalemleri (fatura_id, urun_id, miktar, birim_fiyat, kdv_orani) VALUES (%s,%s,%s,%s,20)", (fid, k['urun_id'], k['miktar'], k['birim_fiyat']))
         c.execute("UPDATE urunler SET stok=stok-%s WHERE id=%s", (k['miktar'], k['urun_id']))
+        # STOK HAREKETİ EKLE
+        c.execute("INSERT INTO stok_hareketleri (urun_id, tarih, tip, belge_no, cari_id, cikis, birim_fiyat) VALUES (%s, %s, 'cikis', %s, %s, %s, %s)", 
+                  (k['urun_id'], date.today().isoformat(), no, siparis['cari_id'], k['miktar'], k['birim_fiyat']))
         
     c.execute("UPDATE siparisler SET durum='faturalandi' WHERE id=%s", (sid,))
     conn.commit(); c.close(); conn.close()
@@ -323,20 +376,27 @@ def admin_siparis_faturala(sid):
 @app.route('/admin/siparis/sevk/<int:sid>')
 @login_required
 def admin_siparis_sevk(sid):
-    if session.get('rol') != 'admin': return redirect('/bayi')
+    if session.get('rol') != 'admin': return redirect('/cikis')
     conn = get_db(); c = conn.cursor()
     c.execute("UPDATE siparisler SET durum='sevk_edildi' WHERE id=%s", (sid,))
     conn.commit(); c.close(); conn.close()
     return redirect('/admin/siparisler')
 
+# --- ÜRÜNLER ---
 @app.route('/urunler', methods=['GET','POST'])
 @login_required
 def urunler():
-    if session.get('rol') != 'admin': return redirect('/bayi')
+    if session.get('rol') != 'admin': return redirect('/cikis')
     conn = get_db(); c = conn.cursor()
     if request.method == 'POST':
         try:
-            c.execute("INSERT INTO urunler(kod,ad,birim,alis_fiyat,satis_fiyat,stok) VALUES (%s,%s,%s,%s,%s,%s)", (request.form['kod'], request.form['ad'], request.form['birim'], float(request.form['alis_fiyat']), float(request.form['satis_fiyat']), float(request.form['stok'])))
+            c.execute("INSERT INTO urunler(kod,ad,birim,alis_fiyat,satis_fiyat,stok) VALUES (%s,%s,%s,%s,%s,%s) RETURNING id", 
+                      (request.form['kod'], request.form['ad'], request.form['birim'], float(request.form['alis_fiyat']), float(request.form['satis_fiyat']), float(request.form['stok'])))
+            uid = c.fetchone()['id']
+            # Açılış stoğu varsa harekete ekle
+            if float(request.form['stok']) > 0:
+                c.execute("INSERT INTO stok_hareketleri (urun_id, tarih, tip, belge_no, giris, birim_fiyat) VALUES (%s, %s, 'giris', 'AÇILIŞ', %s, %s)", 
+                          (uid, date.today().isoformat(), float(request.form['stok']), float(request.form['alis_fiyat'])))
             conn.commit()
         except Exception as e:
             conn.close(); return page(f"<div class='card' style='color:red;'>Hata: {e} <br><a href='/urunler'>Geri</a></div>")
@@ -369,10 +429,11 @@ def urun_sil(id):
     except: pass
     c.close(); conn.close(); return redirect('/urunler')
 
+# --- CARİLER ---
 @app.route('/cariler', methods=['GET','POST'])
 @login_required
 def cariler():
-    if session.get('rol') != 'admin': return redirect('/bayi')
+    if session.get('rol') != 'admin': return redirect('/cikis')
     conn = get_db(); c = conn.cursor()
     if request.method == 'POST':
         try:
@@ -412,10 +473,11 @@ def cari_sil(id):
     except: pass 
     c.close(); conn.close(); return redirect('/cariler')
 
+# --- FATURALAR ---
 @app.route('/faturalar')
 @login_required
 def faturalar():
-    if session.get('rol') != 'admin': return redirect('/bayi')
+    if session.get('rol') != 'admin': return redirect('/cikis')
     conn = get_db(); c = conn.cursor()
     c.execute("SELECT f.*, c.ad as cari_ad FROM faturalar f JOIN cariler c ON c.id=f.cari_id ORDER BY f.id DESC"); rows = c.fetchall()
     c.close(); conn.close()
@@ -427,11 +489,15 @@ def faturalar():
 @app.route('/fatura/yeni', methods=['GET','POST'])
 @login_required
 def fatura_yeni():
-    if session.get('rol') != 'admin': return redirect('/bayi')
+    if session.get('rol') != 'admin': return redirect('/cikis')
     conn = get_db(); c = conn.cursor()
     if request.method == 'POST':
         tip = request.form['tip']; cari_id = int(request.form['cari_id']); tarih = request.form['tarih']
+        vade_tarihi = request.form.get('vade_tarihi', '')
+        doviz = request.form.get('doviz', 'TL')
+        kur = float(request.form.get('kur', 1.0))
         urun_ids = request.form.getlist('urun_id'); miktarlar = request.form.getlist('miktar'); fiyatlar = request.form.getlist('birim_fiyat'); kdvs = request.form.getlist('kdv')
+        
         if not urun_ids: c.close(); conn.close(); return page("<div class='card' style='color:red;'>Faturaya ürün eklemediniz. <a href='/fatura/yeni'>Geri Dön</a></div>")
         brut_toplam = 0; toplam_kdv = 0; kalemler = []
         for i in range(len(urun_ids)):
@@ -439,18 +505,27 @@ def fatura_yeni():
             c.execute("SELECT * FROM urunler WHERE id=%s",(uid,)); u = c.fetchone()
             if tip == 'satis' and mik > u['stok']: c.close(); conn.close(); return page(f"<div class='card' style='color:red;'><b>Yetersiz stok:</b> {u['kod']}<br><a href='/fatura/yeni'>Geri</a></div>")
             satir_tutar = mik * fiy; brut_toplam += satir_tutar; toplam_kdv += satir_tutar * (kdv_orani / 100); kalemler.append((uid, mik, fiy, kdv_orani))
+            
         isk_satir = float(request.form.get('isk_satir', 0)); isk_alt1 = float(request.form.get('isk_alt1', 0)); isk_alt2 = float(request.form.get('isk_alt2', 0)); isk_alt3 = float(request.form.get('isk_alt3', 0))
         toplam_iskonto = isk_satir + isk_alt1 + isk_alt2 + isk_alt3
         ara_toplam = max(0, brut_toplam - toplam_iskonto)
         if brut_toplam > 0: toplam_kdv = toplam_kdv * (ara_toplam / brut_toplam)
         genel_toplam = ara_toplam + toplam_kdv
+        
         c.execute("SELECT COUNT(*)+1 FROM faturalar"); count = c.fetchone()[0]
         no = f"{tip.upper()[:3]}-{date.today().strftime('%Y%m%d')}-{count:04d}"
-        c.execute("INSERT INTO faturalar(no,tarih,cari_id,tip,toplam) VALUES (%s,%s,%s,%s,%s) RETURNING id", (no, tarih, cari_id, tip, genel_toplam)); fid = c.fetchone()['id']
+        c.execute("INSERT INTO faturalar(no,tarih,cari_id,tip,toplam,vade_tarihi,doviz,kur) VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id", 
+                  (no, tarih, cari_id, tip, genel_toplam, vade_tarihi, doviz, kur)); fid = c.fetchone()['id']
+                  
         for uid, mik, fiy, kdv_orani in kalemler:
             c.execute("INSERT INTO fatura_kalemleri(fatura_id,urun_id,miktar,birim_fiyat,kdv_orani) VALUES (%s,%s,%s,%s,%s)", (fid, uid, mik, fiy, kdv_orani))
-            if tip == 'satis': c.execute("UPDATE urunler SET stok=stok-%s WHERE id=%s",(mik,uid))
-            else: c.execute("UPDATE urunler SET stok=stok+%s WHERE id=%s",(mik,uid))
+            if tip == 'satis': 
+                c.execute("UPDATE urunler SET stok=stok-%s WHERE id=%s",(mik,uid))
+                c.execute("INSERT INTO stok_hareketleri (urun_id, tarih, tip, belge_no, cari_id, cikis, birim_fiyat) VALUES (%s, %s, 'cikis', %s, %s, %s, %s)", (uid, tarih, no, cari_id, mik, fiy))
+            else: 
+                c.execute("UPDATE urunler SET stok=stok+%s WHERE id=%s",(mik,uid))
+                c.execute("INSERT INTO stok_hareketleri (urun_id, tarih, tip, belge_no, cari_id, giris, birim_fiyat) VALUES (%s, %s, 'giris', %s, %s, %s, %s)", (uid, tarih, no, cari_id, mik, fiy))
+                
         conn.commit(); c.close(); conn.close(); return redirect('/faturalar')
     c.execute("SELECT * FROM urunler ORDER BY kod"); urun_rows = c.fetchall()
     c.execute("SELECT * FROM cariler ORDER BY kod"); cari_rows = c.fetchall(); c.close(); conn.close()
@@ -469,9 +544,9 @@ def fatura_yeni():
                 </div>
                 <div style="display:grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap:15px; margin-top:15px; padding-top:15px; border-top:1px dashed var(--border);">
                     <div class="form-group"><label>Vade Günü</label><input type="number" id="vade_gun" value="0" onchange="hesaplaVade()"></div>
-                    <div class="form-group"><label>Vade Tarihi</label><input type="date" id="vade_tarihi" readonly style="background:#f8f9fa;"></div>
-                    <div class="form-group"><label>Döviz</label><select><option>TL</option><option>USD</option><option>EUR</option></select></div>
-                    <div class="form-group"><label>Kur</label><input type="text" value="1,0000"></div>
+                    <div class="form-group"><label>Vade Tarihi</label><input type="date" name="vade_tarihi" id="vade_tarihi" readonly style="background:#f8f9fa;"></div>
+                    <div class="form-group"><label>Döviz</label><select name="doviz"><option>TL</option><option>USD</option><option>EUR</option></select></div>
+                    <div class="form-group"><label>Kur</label><input type="number" name="kur" value="1.0000" step="0.0001"></div>
                 </div>
             </div>
             <div class="card" style="padding:0;">
@@ -517,7 +592,7 @@ def fatura_yeni():
 @app.route('/fatura/<int:fid>')
 @login_required
 def fatura_detay(fid):
-    if session.get('rol') != 'admin': return redirect('/bayi')
+    if session.get('rol') != 'admin': return redirect('/cikis')
     conn = get_db(); c = conn.cursor()
     c.execute("SELECT f.*, c.ad as cari_ad, c.kod as cari_kod FROM faturalar f JOIN cariler c ON c.id=f.cari_id WHERE f.id=%s",(fid,)); f = c.fetchone()
     c.execute("SELECT k.*, u.kod as ukod, u.ad as uad FROM fatura_kalemleri k JOIN urunler u ON u.id=k.urun_id WHERE k.fatura_id=%s",(fid,)); kalemler = c.fetchall()
@@ -526,13 +601,19 @@ def fatura_detay(fid):
     trs = "".join(f"<tr><td><b>{k['ukod']}</b></td><td>{k['uad']}</td><td>{k['miktar']}</td><td>{k['birim_fiyat']:.2f} TL</td><td>%{k['kdv_orani']}</td><td style='font-weight:bold; color:var(--primary);'>{(k['miktar']*k['birim_fiyat']*(1+k['kdv_orani']/100)):.2f} TL</td></tr>" for k in kalemler)
     return page(f"""
     <div class="card-header"><h2 class="card-title"><i class="fas fa-file-invoice"></i> Fatura Detayı: {f['no']}</h2><div style="display:flex; gap:10px;"><button onclick='window.print()' class="btn btn-outline"><i class="fas fa-print"></i> Yazdır</button><a href='/faturalar' class="btn btn-primary"><i class="fas fa-arrow-left"></i> Geri Dön</a></div></div>
-    <div class="card"><div style="display:grid; grid-template-columns: 1fr 1fr 1fr; gap:20px;"><div><label>Cari Hesap</label><div style="font-weight:600; font-size:16px;">{f['cari_kod']} - {f['cari_ad']}</div></div><div><label>Tarih / Tip</label><div style="font-weight:600;">{f['tarih']} <span style="color:var(--gray);">({f['tip'].upper()})</span></div></div><div><label>Genel Toplam</label><div style="font-weight:700; font-size:24px; color:var(--success);">{f['toplam']:,.2f} TL</div></div></div></div>
+    <div class="card"><div style="display:grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap:20px;">
+        <div><label>Cari Hesap</label><div style="font-weight:600; font-size:16px;">{f['cari_kod']} - {f['cari_ad']}</div></div>
+        <div><label>Tarih / Tip</label><div style="font-weight:600;">{f['tarih']} <span style="color:var(--gray);">({f['tip'].upper()})</span></div></div>
+        <div><label>Vade Tarihi</label><div style="font-weight:600;">{f['vade_tarihi'] if f['vade_tarihi'] else '-'}</div></div>
+        <div><label>Genel Toplam</label><div style="font-weight:700; font-size:24px; color:var(--success);">{f['toplam']:,.2f} TL</div></div>
+    </div></div>
     <div class="card" style="padding:0; overflow:hidden;"><div class="table-responsive"><table><tr><th>Kod</th><th>Ürün / Hizmet</th><th>Miktar</th><th>Birim Fiyat</th><th>KDV</th><th>Satır Toplamı</th></tr>{trs}</table></div></div>""")
 
+# --- KASA, TAHSİLAT, ÖDEME ---
 @app.route('/kasa', methods=['GET','POST'])
 @login_required
 def kasa():
-    if session.get('rol') != 'admin': return redirect('/bayi')
+    if session.get('rol') != 'admin': return redirect('/cikis')
     conn = get_db(); c = conn.cursor()
     if request.method == 'POST':
         tip = request.form['tip']
@@ -570,7 +651,7 @@ def kasa():
 @app.route('/tahsilat', methods=['GET','POST'])
 @login_required
 def tahsilat():
-    if session.get('rol') != 'admin': return redirect('/bayi')
+    if session.get('rol') != 'admin': return redirect('/cikis')
     conn = get_db(); c = conn.cursor()
     if request.method == 'POST':
         kasa_id = request.form.get('kasa_id') or None; banka_id = request.form.get('banka_id') or None
@@ -613,7 +694,7 @@ def tahsilat():
 @app.route('/odeme', methods=['GET','POST'])
 @login_required
 def odeme():
-    if session.get('rol') != 'admin': return redirect('/bayi')
+    if session.get('rol') != 'admin': return redirect('/cikis')
     conn = get_db(); c = conn.cursor()
     if request.method == 'POST':
         kasa_id = request.form.get('kasa_id') or None; banka_id = request.form.get('banka_id') or None
@@ -665,27 +746,31 @@ def odeme():
 @app.route('/cari/ekstre/<int:cid>')
 @login_required
 def cari_ekstre(cid):
-    if session.get('rol') != 'admin': return redirect('/bayi')
+    if session.get('rol') != 'admin': return redirect('/cikis')
     conn = get_db(); c = conn.cursor()
     c.execute("SELECT * FROM cariler WHERE id=%s",(cid,)); cari = c.fetchone()
     if not cari: c.close(); conn.close(); return page("<div class='card'>Cari bulunamadı.</div>")
+    
     hareketler = []
     c.execute("SELECT * FROM faturalar WHERE cari_id=%s AND tip='satis'",(cid,))
-    for f in c.fetchall(): hareketler.append((f['tarih'], 'Satış Faturası', f['no'], f['toplam'], 0))
+    for f in c.fetchall(): hareketler.append((f['tarih'], 'Satış Faturası', f['no'], f['vade_tarihi'] or '-', f['toplam'], 0))
     c.execute("SELECT * FROM faturalar WHERE cari_id=%s AND tip='alis'",(cid,))
-    for f in c.fetchall(): hareketler.append((f['tarih'], 'Alış Faturası', f['no'], 0, f['toplam']))
+    for f in c.fetchall(): hareketler.append((f['tarih'], 'Alış Faturası', f['no'], f['vade_tarihi'] or '-', 0, f['toplam']))
     c.execute("SELECT * FROM tahsilat WHERE cari_id=%s",(cid,))
-    for t in c.fetchall(): hareketler.append((t['tarih'], 'Tahsilat', t['aciklama'] or '-', 0, t['tutar']))
+    for t in c.fetchall(): hareketler.append((t['tarih'], 'Tahsilat', t['aciklama'] or '-', t['tarih'], 0, t['tutar']))
     c.execute("SELECT * FROM odeme WHERE cari_id=%s",(cid,))
-    for o in c.fetchall(): hareketler.append((o['tarih'], 'Ödeme', o['aciklama'] or '-', o['tutar'], 0))
+    for o in c.fetchall(): hareketler.append((o['tarih'], 'Ödeme', o['aciklama'] or '-', o['tarih'], o['tutar'], 0))
+    
     c.close(); conn.close()
     hareketler.sort(key=lambda x: x[0])
-    trs = ""; tb = 0; ta = 0
+    
+    trs = ""; tb = 0; ta = 0; bakiye = 0
     for h in hareketler:
-        tb += h[3]; ta += h[4]
-        trs += f"<tr><td>{h[0]}</td><td>{h[1]}</td><td>{h[2]}</td><td style='color:var(--danger); font-weight:600;'>{h[3]:,.2f} TL</td><td style='color:var(--success); font-weight:600;'>{h[4]:,.2f} TL</td></tr>"
-    bakiye = tb - ta
+        tb += h[4]; ta += h[5]; bakiye += (h[4] - h[5])
+        trs += f"<tr><td>{h[0]}</td><td>{h[1]}</td><td>{h[2]}</td><td>{h[3]}</td><td style='color:var(--danger); font-weight:600;'>{h[4]:,.2f} TL</td><td style='color:var(--success); font-weight:600;'>{h[5]:,.2f} TL</td><td style='font-weight:bold;'>{bakiye:,.2f} TL</td></tr>"
+        
     durum = f"<span class='badge badge-success'>Alacaklıyız: {bakiye:,.2f} TL</span>" if bakiye >= 0 else f"<span class='badge badge-danger'>Borçluyuz: {abs(bakiye):,.2f} TL</span>"
+    
     return page(f"""
     <div class="card-header">
         <h2 class="card-title"><i class="fas fa-file-alt"></i> Cari Ekstre: {cari['kod']} - {cari['ad']}</h2>
@@ -698,8 +783,8 @@ def cari_ekstre(cid):
     </div>
     <div class="card" style="padding:0; overflow:hidden;">
         <div class="table-responsive">
-            <table><tr><th>Tarih</th><th>Hareket Türü</th><th>Belge / Açıklama</th><th>Borç</th><th>Alacak</th></tr>{trs}
-            <tr style="background:#f8f9fa; font-weight:bold; font-size:16px;"><td colspan="3" style="text-align:right;">TOPLAMLAR</td><td style="color:var(--danger);">{tb:,.2f} TL</td><td style="color:var(--success);">{ta:,.2f} TL</td></tr></table>
+            <table><tr><th>Tarih</th><th>Hareket Türü</th><th>Belge / Açıklama</th><th>Vade Tarihi</th><th>Borç</th><th>Alacak</th><th>Bakiye</th></tr>{trs}
+            <tr style="background:#f8f9fa; font-weight:bold; font-size:16px;"><td colspan="4" style="text-align:right;">TOPLAMLAR</td><td style="color:var(--danger);">{tb:,.2f} TL</td><td style="color:var(--success);">{ta:,.2f} TL</td><td>{bakiye:,.2f} TL</td></tr></table>
         </div>
     </div>""")
 
@@ -708,7 +793,7 @@ def cari_ekstre(cid):
 @app.route('/bayi')
 @login_required
 def bayi_index():
-    if session.get('rol') != 'bayi': return redirect('/')
+    if session.get('rol') != 'bayi': return redirect('/cikis')
     cari_id = session.get('cari_id')
     conn = get_db(); c = conn.cursor()
     c.execute("SELECT * FROM cariler WHERE id=%s", (cari_id,)); cari = c.fetchone()
@@ -730,7 +815,7 @@ def bayi_index():
 @app.route('/bayi/katalog')
 @login_required
 def bayi_katalog():
-    if session.get('rol') != 'bayi': return redirect('/')
+    if session.get('rol') != 'bayi': return redirect('/cikis')
     conn = get_db(); c = conn.cursor()
     c.execute("SELECT * FROM urunler WHERE stok > 0 ORDER BY kod"); urunler = c.fetchall()
     c.execute("SELECT iskonto_orani FROM cariler WHERE id=%s", (session.get('cari_id'),)); iskonto = c.fetchone()['iskonto_orani']
@@ -801,7 +886,7 @@ def bayi_katalog():
 @app.route('/bayi/siparis_ver', methods=['POST'])
 @login_required
 def bayi_siparis_ver():
-    if session.get('rol') != 'bayi': return redirect('/')
+    if session.get('rol') != 'bayi': return redirect('/cikis')
     sepet = json.loads(request.form.get('sepet_json', '[]'))
     if not sepet: return redirect('/bayi/katalog')
     conn = get_db(); c = conn.cursor()
@@ -816,7 +901,7 @@ def bayi_siparis_ver():
 @app.route('/bayi/siparislerim')
 @login_required
 def bayi_siparislerim():
-    if session.get('rol') != 'bayi': return redirect('/')
+    if session.get('rol') != 'bayi': return redirect('/cikis')
     conn = get_db(); c = conn.cursor()
     c.execute("SELECT * FROM siparisler WHERE cari_id=%s ORDER BY id DESC", (session.get('cari_id'),)); rows = c.fetchall()
     c.close(); conn.close()
@@ -830,7 +915,7 @@ def bayi_siparislerim():
 @app.route('/bayi/siparis_detay/<int:sid>')
 @login_required
 def bayi_siparis_detay(sid):
-    if session.get('rol') != 'bayi': return redirect('/')
+    if session.get('rol') != 'bayi': return redirect('/cikis')
     conn = get_db(); c = conn.cursor()
     c.execute("SELECT * FROM siparisler WHERE id=%s AND cari_id=%s", (sid, session.get('cari_id'))); siparis = c.fetchone()
     if not siparis: c.close(); conn.close(); return page("<div class='card'>Sipariş bulunamadı.</div>")
@@ -849,30 +934,30 @@ def bayi_siparis_detay(sid):
 @app.route('/bayi/ekstre')
 @login_required
 def bayi_ekstre():
-    if session.get('rol') != 'bayi': return redirect('/')
+    if session.get('rol') != 'bayi': return redirect('/cikis')
     cari_id = session.get('cari_id')
     conn = get_db(); c = conn.cursor()
     c.execute("SELECT * FROM cariler WHERE id=%s",(cari_id,)); cari = c.fetchone()
     hareketler = []
     c.execute("SELECT * FROM faturalar WHERE cari_id=%s AND tip='satis'",(cari_id,))
-    for f in c.fetchall(): hareketler.append((f['tarih'], 'Satış Faturası', f['no'], f['toplam'], 0, f['id']))
+    for f in c.fetchall(): hareketler.append((f['tarih'], 'Satış Faturası', f['no'], f['vade_tarihi'] or '-', f['toplam'], 0, f['id']))
     c.execute("SELECT * FROM tahsilat WHERE cari_id=%s",(cari_id,))
-    for t in c.fetchall(): hareketler.append((t['tarih'], 'Tahsilat', t['aciklama'] or '-', 0, t['tutar'], None))
+    for t in c.fetchall(): hareketler.append((t['tarih'], 'Tahsilat', t['aciklama'] or '-', t['tarih'], 0, t['tutar'], None))
     c.close(); conn.close()
     hareketler.sort(key=lambda x: x[0])
-    trs = ""; tb = 0; ta = 0
+    trs = ""; tb = 0; ta = 0; bakiye = 0
     for h in hareketler:
-        tb += h[3]; ta += h[4]
-        fatura_link = f"<a href='/bayi/fatura_detay/{h[5]}' class='btn btn-outline btn-sm'>Gör</a>" if h[5] else ""
-        trs += f"<tr><td>{h[0]}</td><td>{h[1]}</td><td>{h[2]} {fatura_link}</td><td style='color:var(--danger);'>{h[3]:,.2f} TL</td><td style='color:var(--success);'>{h[4]:,.2f} TL</td></tr>"
-    bakiye = tb - ta
+        tb += h[4]; ta += h[5]; bakiye += (h[4] - h[5])
+        fatura_link = f"<a href='/bayi/fatura_detay/{h[6]}' class='btn btn-outline btn-sm'>Gör</a>" if h[6] else ""
+        trs += f"<tr><td>{h[0]}</td><td>{h[1]}</td><td>{h[2]} {fatura_link}</td><td>{h[3]}</td><td style='color:var(--danger);'>{h[4]:,.2f} TL</td><td style='color:var(--success);'>{h[5]:,.2f} TL</td><td style='font-weight:bold;'>{bakiye:,.2f} TL</td></tr>"
+    
     durum = f"<span class='badge badge-danger'>Borç: {bakiye:,.2f} TL</span>" if bakiye >= 0 else f"<span class='badge badge-success'>Alacak: {abs(bakiye):,.2f} TL</span>"
-    return page(f"<div class='card-header'><h2 class='card-title'>Hesap Ekstrem</h2><div style='font-size:20px; font-weight:bold;'>{durum}</div></div><div class='card'><table><tr><th>Tarih</th><th>Hareket</th><th>Belge</th><th>Borç</th><th>Alacak</th></tr>{trs}</table></div>")
+    return page(f"<div class='card-header'><h2 class='card-title'>Hesap Ekstrem</h2><div style='font-size:20px; font-weight:bold;'>{durum}</div></div><div class='card'><table><tr><th>Tarih</th><th>Hareket</th><th>Belge</th><th>Vade Tarihi</th><th>Borç</th><th>Alacak</th><th>Bakiye</th></tr>{trs}</table></div>")
 
 @app.route('/bayi/fatura_detay/<int:fid>')
 @login_required
 def bayi_fatura_detay(fid):
-    if session.get('rol') != 'bayi': return redirect('/')
+    if session.get('rol') != 'bayi': return redirect('/cikis')
     conn = get_db(); c = conn.cursor()
     c.execute("SELECT f.*, cr.ad as cari_ad FROM faturalar f JOIN cariler cr ON cr.id=f.cari_id WHERE f.id=%s AND f.cari_id=%s", (fid, session.get('cari_id'))); f = c.fetchone()
     if not f: c.close(); conn.close(); return page("<div class='card'>Fatura bulunamadı.</div>")
@@ -882,9 +967,10 @@ def bayi_fatura_detay(fid):
     return page(f"""
     <div class="card-header"><h2 class="card-title">Fatura Detayı: {f['no']}</h2><a href="/bayi/ekstre" class="btn btn-outline">Geri Dön</a></div>
     <div class="card">
-        <div style="display:grid; grid-template-columns: 1fr 1fr 1fr; gap:20px; margin-bottom:20px;">
+        <div style="display:grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap:20px; margin-bottom:20px;">
             <div><label>Cari</label><div style="font-weight:600;">{f['cari_ad']}</div></div>
             <div><label>Tarih</label><div style="font-weight:600;">{f['tarih']}</div></div>
+            <div><label>Vade Tarihi</label><div style="font-weight:600;">{f['vade_tarihi'] if f['vade_tarihi'] else '-'}</div></div>
             <div><label>Toplam</label><div style="font-weight:700; font-size:24px; color:var(--success);">{f['toplam']:,.2f} TL</div></div>
         </div>
         <table><tr><th>Kod</th><th>Ürün / Hizmet</th><th>Miktar</th><th>Birim Fiyat</th><th>KDV</th><th>Satır Toplamı</th></tr>{trs}</table>

@@ -1,22 +1,101 @@
 import os
+import sqlite3
 from datetime import date, datetime
 from functools import wraps
 from flask import Flask, redirect, render_template_string, request, session, url_for
-import psycopg2
-from psycopg2.extras import DictCursor
+
+try:
+    import psycopg2
+    from psycopg2.extras import DictCursor
+    HAS_PG = True
+except Exception:
+    psycopg2 = None
+    DictCursor = None
+    HAS_PG = False
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "asvera_opak_v3_donem_2026")
 
-DATABASE_URL = os.environ.get("DATABASE_URL")
-if DATABASE_URL and DATABASE_URL.startswith("postgres://"):
-    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+RAW_DB_URL = (os.environ.get("DATABASE_URL") or "").strip()
+if RAW_DB_URL.startswith("postgres://"):
+    RAW_DB_URL = RAW_DB_URL.replace("postgres://", "postgresql://", 1)
+
+USE_PG = bool(RAW_DB_URL.startswith("postgresql://") and HAS_PG)
+SQLITE_PATH = os.environ.get("SQLITE_PATH", "opak_erp.db")
+
+
+class CompatCursor:
+    def __init__(self, raw_cursor, is_pg):
+        self._cur = raw_cursor
+        self._is_pg = is_pg
+
+    def _adapt_sql(self, sql):
+        if self._is_pg:
+            return sql
+        adapted = sql.replace("%s", "?")
+        adapted = adapted.replace("SERIAL PRIMARY KEY", "INTEGER PRIMARY KEY AUTOINCREMENT")
+        adapted = adapted.replace("ALTER TABLE urunler ADD COLUMN IF NOT EXISTS donem TEXT DEFAULT '2026';", "")
+        return adapted
+
+    def execute(self, sql, params=None):
+        if not self._is_pg and "ADD COLUMN IF NOT EXISTS" in sql:
+            tbl = sql.split("ALTER TABLE ")[1].split(" ADD COLUMN")[0].strip()
+            col = sql.split("ADD COLUMN IF NOT EXISTS ")[1].split(" ")[0].strip()
+            rest = sql.split(f"ADD COLUMN IF NOT EXISTS {col} ")[1].rstrip(";").strip()
+            self._cur.execute(f"PRAGMA table_info({tbl})")
+            cols = [r[1] if isinstance(r, tuple) else r["name"] for r in self._cur.fetchall()]
+            if col not in cols:
+                self._cur.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {rest}")
+            return self
+        q = self._adapt_sql(sql)
+        if params is not None:
+            self._cur.execute(q, params)
+        else:
+            self._cur.execute(q)
+        return self
+
+    def fetchone(self):
+        row = self._cur.fetchone()
+        if row is None or self._is_pg:
+            return row
+        return dict(row)
+
+    def fetchall(self):
+        rows = self._cur.fetchall()
+        if self._is_pg:
+            return rows
+        return [dict(r) for r in rows]
+
+    def close(self):
+        return self._cur.close()
+
+
+class CompatConn:
+    def __init__(self, raw_conn, is_pg):
+        self._conn = raw_conn
+        self._is_pg = is_pg
+
+    def cursor(self):
+        cur = self._conn.cursor(cursor_factory=DictCursor) if self._is_pg else self._conn.cursor()
+        return CompatCursor(cur, self._is_pg)
+
+    def commit(self):
+        return self._conn.commit()
+
+    def rollback(self):
+        return self._conn.rollback()
+
+    def close(self):
+        return self._conn.close()
 
 
 def get_db():
-    if not DATABASE_URL:
-        raise RuntimeError("DATABASE_URL ortam değişkeni tanımlı değil.")
-    return psycopg2.connect(DATABASE_URL, cursor_factory=DictCursor)
+    if USE_PG:
+        conn = psycopg2.connect(RAW_DB_URL)
+        return CompatConn(conn, True)
+    conn = sqlite3.connect(SQLITE_PATH)
+    conn.row_factory = sqlite3.Row
+    return CompatConn(conn, False)
 
 
 def aktif_donem():
@@ -26,169 +105,171 @@ def aktif_donem():
 def init_db():
     conn = get_db()
     c = conn.cursor()
-    c.execute("""
-    CREATE TABLE IF NOT EXISTS sirketler (id SERIAL PRIMARY KEY, ad TEXT UNIQUE);
-    CREATE TABLE IF NOT EXISTS subeler (id SERIAL PRIMARY KEY, sirket_id INTEGER, ad TEXT);
-    CREATE TABLE IF NOT EXISTS depolar (id SERIAL PRIMARY KEY, kod TEXT UNIQUE, ad TEXT, yetkili TEXT);
-    CREATE TABLE IF NOT EXISTS urunler (
-        id SERIAL PRIMARY KEY,
-        donem TEXT DEFAULT '2026',
-        kod TEXT,
-        ad TEXT,
-        kategori TEXT DEFAULT 'Merdiven',
-        birim TEXT DEFAULT 'Adet',
-        gtip TEXT DEFAULT '',
-        alis_fiyat REAL DEFAULT 0,
-        satis_fiyat REAL DEFAULT 0,
-        kritik_stok REAL DEFAULT 10,
-        stok REAL DEFAULT 0,
-        UNIQUE(donem, kod)
-    );
-    CREATE TABLE IF NOT EXISTS cariler (
-        id SERIAL PRIMARY KEY,
-        donem TEXT DEFAULT '2026',
-        kod TEXT,
-        ad TEXT,
-        tip TEXT,
-        vergi_no TEXT DEFAULT '',
-        risk_limiti REAL DEFAULT 0,
-        iskonto_orani REAL DEFAULT 0,
-        telefon TEXT DEFAULT '',
-        UNIQUE(donem, kod)
-    );
-    CREATE TABLE IF NOT EXISTS faturalar (
-        id SERIAL PRIMARY KEY,
-        donem TEXT DEFAULT '2026',
-        no TEXT UNIQUE,
-        tarih TEXT,
-        vade_tarihi TEXT,
-        cari_id INTEGER,
-        depo_id INTEGER DEFAULT 1,
-        tip TEXT,
-        belge_turu TEXT DEFAULT 'E-Fatura',
-        toplam REAL DEFAULT 0
-    );
-    CREATE TABLE IF NOT EXISTS fatura_kalemleri (
-        id SERIAL PRIMARY KEY,
-        fatura_id INTEGER,
-        urun_id INTEGER,
-        miktar REAL,
-        birim_fiyat REAL,
-        kdv_orani REAL DEFAULT 20
-    );
-    CREATE TABLE IF NOT EXISTS kasa (
-        id SERIAL PRIMARY KEY,
-        donem TEXT DEFAULT '2026',
-        ad TEXT,
-        doviz TEXT DEFAULT 'TRY',
-        bakiye REAL DEFAULT 0,
-        UNIQUE(donem, ad)
-    );
-    CREATE TABLE IF NOT EXISTS banka (
-        id SERIAL PRIMARY KEY,
-        donem TEXT DEFAULT '2026',
-        ad TEXT,
-        iban TEXT,
-        doviz TEXT DEFAULT 'TRY',
-        bakiye REAL DEFAULT 0,
-        UNIQUE(donem, ad)
-    );
-    CREATE TABLE IF NOT EXISTS dekontlar (
-        id SERIAL PRIMARY KEY,
-        donem TEXT DEFAULT '2026',
-        dekont_no TEXT UNIQUE,
-        tarih TEXT,
-        tur TEXT,
-        cari_id INTEGER,
-        tutar REAL DEFAULT 0,
-        aciklama TEXT
-    );
-    CREATE TABLE IF NOT EXISTS cek_senet (
-        id SERIAL PRIMARY KEY,
-        donem TEXT DEFAULT '2026',
-        portfoy_no TEXT UNIQUE,
-        tur TEXT,
-        yon TEXT,
-        cari_id INTEGER,
-        vade_tarihi TEXT,
-        banka_adi TEXT,
-        tutar REAL DEFAULT 0,
-        durum TEXT DEFAULT 'Portföyde'
-    );
-    CREATE TABLE IF NOT EXISTS uretim_receteleri (
-        id SERIAL PRIMARY KEY,
-        mamul_id INTEGER,
-        hammadde_id INTEGER,
-        miktar REAL DEFAULT 1
-    );
-    CREATE TABLE IF NOT EXISTS is_emirleri (
-        id SERIAL PRIMARY KEY,
-        donem TEXT DEFAULT '2026',
-        emri_no TEXT UNIQUE,
-        tarih TEXT,
-        mamul_id INTEGER,
-        miktar REAL DEFAULT 1,
-        durum TEXT DEFAULT 'Tamamlandı'
-    );
-    CREATE TABLE IF NOT EXISTS personel (
-        id SERIAL PRIMARY KEY,
-        sicil_no TEXT UNIQUE,
-        ad_soyad TEXT,
-        departman TEXT,
-        gorev TEXT,
-        net_maas REAL DEFAULT 0,
-        sgk_maliyeti REAL DEFAULT 0,
-        durum TEXT DEFAULT 'Aktif'
-    );
-    CREATE TABLE IF NOT EXISTS sabit_giderler (
-        id SERIAL PRIMARY KEY,
-        donem TEXT DEFAULT '2026',
-        donem_ay TEXT,
-        kategori TEXT,
-        ad TEXT,
-        tutar REAL DEFAULT 0,
-        aciklama TEXT
-    );
-    CREATE TABLE IF NOT EXISTS servis_kayitlari (
-        id SERIAL PRIMARY KEY,
-        donem TEXT DEFAULT '2026',
-        servis_no TEXT UNIQUE,
-        tarih TEXT,
-        cari_id INTEGER,
-        urun_ad TEXT,
-        ariza TEXT,
-        tutar REAL DEFAULT 0,
-        durum TEXT DEFAULT 'Açık'
-    );
-    CREATE TABLE IF NOT EXISTS pazaryeri_siparisler (
-        id SERIAL PRIMARY KEY,
-        donem TEXT DEFAULT '2026',
-        platform TEXT,
-        siparis_no TEXT UNIQUE,
-        tarih TEXT,
-        musteri_ad TEXT,
-        urun_ad TEXT,
-        miktar REAL DEFAULT 1,
-        tutar REAL DEFAULT 0,
-        komisyon REAL DEFAULT 0,
-        kargo REAL DEFAULT 0
-    );
-    CREATE TABLE IF NOT EXISTS kullanicilar (
-        id SERIAL PRIMARY KEY,
-        kullanici_adi TEXT UNIQUE,
-        sifre TEXT,
-        rol TEXT,
-        cari_id INTEGER
-    );
-    CREATE TABLE IF NOT EXISTS siparisler (
-        id SERIAL PRIMARY KEY,
-        donem TEXT DEFAULT '2026',
-        cari_id INTEGER,
-        tarih TEXT,
-        durum TEXT DEFAULT 'bekliyor',
-        toplam REAL DEFAULT 0
-    );
-    """)
+    statements = [
+        "CREATE TABLE IF NOT EXISTS sirketler (id SERIAL PRIMARY KEY, ad TEXT UNIQUE)",
+        "CREATE TABLE IF NOT EXISTS subeler (id SERIAL PRIMARY KEY, sirket_id INTEGER, ad TEXT)",
+        "CREATE TABLE IF NOT EXISTS depolar (id SERIAL PRIMARY KEY, kod TEXT UNIQUE, ad TEXT, yetkili TEXT)",
+        """CREATE TABLE IF NOT EXISTS urunler (
+            id SERIAL PRIMARY KEY,
+            donem TEXT DEFAULT '2026',
+            kod TEXT,
+            ad TEXT,
+            kategori TEXT DEFAULT 'Merdiven',
+            birim TEXT DEFAULT 'Adet',
+            gtip TEXT DEFAULT '',
+            alis_fiyat REAL DEFAULT 0,
+            satis_fiyat REAL DEFAULT 0,
+            kritik_stok REAL DEFAULT 10,
+            stok REAL DEFAULT 0,
+            UNIQUE(donem, kod)
+        )""",
+        """CREATE TABLE IF NOT EXISTS cariler (
+            id SERIAL PRIMARY KEY,
+            donem TEXT DEFAULT '2026',
+            kod TEXT,
+            ad TEXT,
+            tip TEXT,
+            vergi_no TEXT DEFAULT '',
+            risk_limiti REAL DEFAULT 0,
+            iskonto_orani REAL DEFAULT 0,
+            telefon TEXT DEFAULT '',
+            UNIQUE(donem, kod)
+        )""",
+        """CREATE TABLE IF NOT EXISTS faturalar (
+            id SERIAL PRIMARY KEY,
+            donem TEXT DEFAULT '2026',
+            no TEXT UNIQUE,
+            tarih TEXT,
+            vade_tarihi TEXT,
+            cari_id INTEGER,
+            depo_id INTEGER DEFAULT 1,
+            tip TEXT,
+            belge_turu TEXT DEFAULT 'E-Fatura',
+            toplam REAL DEFAULT 0
+        )""",
+        """CREATE TABLE IF NOT EXISTS fatura_kalemleri (
+            id SERIAL PRIMARY KEY,
+            fatura_id INTEGER,
+            urun_id INTEGER,
+            miktar REAL,
+            birim_fiyat REAL,
+            kdv_orani REAL DEFAULT 20
+        )""",
+        """CREATE TABLE IF NOT EXISTS kasa (
+            id SERIAL PRIMARY KEY,
+            donem TEXT DEFAULT '2026',
+            ad TEXT,
+            doviz TEXT DEFAULT 'TRY',
+            bakiye REAL DEFAULT 0,
+            UNIQUE(donem, ad)
+        )""",
+        """CREATE TABLE IF NOT EXISTS banka (
+            id SERIAL PRIMARY KEY,
+            donem TEXT DEFAULT '2026',
+            ad TEXT,
+            iban TEXT,
+            doviz TEXT DEFAULT 'TRY',
+            bakiye REAL DEFAULT 0,
+            UNIQUE(donem, ad)
+        )""",
+        """CREATE TABLE IF NOT EXISTS dekontlar (
+            id SERIAL PRIMARY KEY,
+            donem TEXT DEFAULT '2026',
+            dekont_no TEXT UNIQUE,
+            tarih TEXT,
+            tur TEXT,
+            cari_id INTEGER,
+            tutar REAL DEFAULT 0,
+            aciklama TEXT
+        )""",
+        """CREATE TABLE IF NOT EXISTS cek_senet (
+            id SERIAL PRIMARY KEY,
+            donem TEXT DEFAULT '2026',
+            portfoy_no TEXT UNIQUE,
+            tur TEXT,
+            yon TEXT,
+            cari_id INTEGER,
+            vade_tarihi TEXT,
+            banka_adi TEXT,
+            tutar REAL DEFAULT 0,
+            durum TEXT DEFAULT 'Portföyde'
+        )""",
+        """CREATE TABLE IF NOT EXISTS uretim_receteleri (
+            id SERIAL PRIMARY KEY,
+            mamul_id INTEGER,
+            hammadde_id INTEGER,
+            miktar REAL DEFAULT 1
+        )""",
+        """CREATE TABLE IF NOT EXISTS is_emirleri (
+            id SERIAL PRIMARY KEY,
+            donem TEXT DEFAULT '2026',
+            emri_no TEXT UNIQUE,
+            tarih TEXT,
+            mamul_id INTEGER,
+            miktar REAL DEFAULT 1,
+            durum TEXT DEFAULT 'Tamamlandı'
+        )""",
+        """CREATE TABLE IF NOT EXISTS personel (
+            id SERIAL PRIMARY KEY,
+            sicil_no TEXT UNIQUE,
+            ad_soyad TEXT,
+            departman TEXT,
+            gorev TEXT,
+            net_maas REAL DEFAULT 0,
+            sgk_maliyeti REAL DEFAULT 0,
+            durum TEXT DEFAULT 'Aktif'
+        )""",
+        """CREATE TABLE IF NOT EXISTS sabit_giderler (
+            id SERIAL PRIMARY KEY,
+            donem TEXT DEFAULT '2026',
+            donem_ay TEXT,
+            kategori TEXT,
+            ad TEXT,
+            tutar REAL DEFAULT 0,
+            aciklama TEXT
+        )""",
+        """CREATE TABLE IF NOT EXISTS servis_kayitlari (
+            id SERIAL PRIMARY KEY,
+            donem TEXT DEFAULT '2026',
+            servis_no TEXT UNIQUE,
+            tarih TEXT,
+            cari_id INTEGER,
+            urun_ad TEXT,
+            ariza TEXT,
+            tutar REAL DEFAULT 0,
+            durum TEXT DEFAULT 'Açık'
+        )""",
+        """CREATE TABLE IF NOT EXISTS pazaryeri_siparisler (
+            id SERIAL PRIMARY KEY,
+            donem TEXT DEFAULT '2026',
+            platform TEXT,
+            siparis_no TEXT UNIQUE,
+            tarih TEXT,
+            musteri_ad TEXT,
+            urun_ad TEXT,
+            miktar REAL DEFAULT 1,
+            tutar REAL DEFAULT 0,
+            komisyon REAL DEFAULT 0,
+            kargo REAL DEFAULT 0
+        )""",
+        """CREATE TABLE IF NOT EXISTS kullanicilar (
+            id SERIAL PRIMARY KEY,
+            kullanici_adi TEXT UNIQUE,
+            sifre TEXT,
+            rol TEXT,
+            cari_id INTEGER
+        )""",
+        """CREATE TABLE IF NOT EXISTS siparisler (
+            id SERIAL PRIMARY KEY,
+            donem TEXT DEFAULT '2026',
+            cari_id INTEGER,
+            tarih TEXT,
+            durum TEXT DEFAULT 'bekliyor',
+            toplam REAL DEFAULT 0
+        )""",
+    ]
+    for st in statements:
+        c.execute(st)
 
     for tbl in [
         "urunler", "cariler", "faturalar", "kasa", "banka", "dekontlar",
@@ -197,7 +278,11 @@ def init_db():
     ]:
         c.execute(f"ALTER TABLE {tbl} ADD COLUMN IF NOT EXISTS donem TEXT DEFAULT '2026';")
 
-    c.execute("INSERT INTO sirketler (ad) VALUES ('ASVERA') ON CONFLICT (ad) DO NOTHING;")
+    if USE_PG:
+        c.execute("INSERT INTO sirketler (ad) VALUES ('ASVERA') ON CONFLICT (ad) DO NOTHING;")
+    else:
+        c.execute("INSERT OR IGNORE INTO sirketler (ad) VALUES ('ASVERA');")
+
     c.execute("SELECT id FROM sirketler WHERE ad='ASVERA';")
     s_row = c.fetchone()
     if s_row:
@@ -206,31 +291,43 @@ def init_db():
             if not c.fetchone():
                 c.execute("INSERT INTO subeler (sirket_id, ad) VALUES (%s, %s);", (s_row["id"], sb))
 
-    c.execute("INSERT INTO depolar (kod, ad, yetkili) VALUES ('D-01', 'MERKEZ MAMUL DEPOSU', 'Depo Sorumlusu') ON CONFLICT (kod) DO NOTHING;")
-    c.execute("INSERT INTO kasa (donem, ad, doviz, bakiye) VALUES ('2026', 'MERKEZ TL KASA', 'TRY', 0) ON CONFLICT (donem, ad) DO NOTHING;")
+    if USE_PG:
+        c.execute("INSERT INTO depolar (kod, ad, yetkili) VALUES ('D-01', 'MERKEZ MAMUL DEPOSU', 'Depo Sorumlusu') ON CONFLICT (kod) DO NOTHING;")
+        c.execute("INSERT INTO kasa (donem, ad, doviz, bakiye) VALUES ('2026', 'MERKEZ TL KASA', 'TRY', 0) ON CONFLICT (donem, ad) DO NOTHING;")
+    else:
+        c.execute("INSERT OR IGNORE INTO depolar (kod, ad, yetkili) VALUES ('D-01', 'MERKEZ MAMUL DEPOSU', 'Depo Sorumlusu');")
+        c.execute("INSERT OR IGNORE INTO kasa (donem, ad, doviz, bakiye) VALUES ('2026', 'MERKEZ TL KASA', 'TRY', 0);")
 
     c.execute("SELECT id FROM cariler WHERE donem='2026' AND kod='120-01'")
     cari = c.fetchone()
     if not cari:
         c.execute(
-            "INSERT INTO cariler (donem, kod, ad, tip, iskonto_orani, risk_limiti) VALUES ('2026', '120-01', 'ANADOLU YAPI MARKET A.Ş.', 'musteri', 10, 250000) RETURNING id"
+            "INSERT INTO cariler (donem, kod, ad, tip, iskonto_orani, risk_limiti) VALUES ('2026', '120-01', 'ANADOLU YAPI MARKET A.Ş.', 'musteri', 10, 250000)"
         )
+        c.execute("SELECT id FROM cariler WHERE donem='2026' AND kod='120-01'")
         cari_id = c.fetchone()["id"]
     else:
         cari_id = cari["id"]
 
-    c.execute("INSERT INTO kullanicilar (kullanici_adi, sifre, rol) VALUES ('ASVERA', 'Asvera2026!', 'admin') ON CONFLICT (kullanici_adi) DO NOTHING;")
-    c.execute("INSERT INTO kullanicilar (kullanici_adi, sifre, rol) VALUES ('admin', 'Asvera2026!', 'admin') ON CONFLICT (kullanici_adi) DO NOTHING;")
-    c.execute("INSERT INTO kullanicilar (kullanici_adi, sifre, rol, cari_id) VALUES ('bayi1', '123456', 'bayi', %s) ON CONFLICT (kullanici_adi) DO NOTHING;", (cari_id,))
+    if USE_PG:
+        c.execute("INSERT INTO kullanicilar (kullanici_adi, sifre, rol) VALUES ('ASVERA', 'Asvera2026!', 'admin') ON CONFLICT (kullanici_adi) DO NOTHING;")
+        c.execute("INSERT INTO kullanicilar (kullanici_adi, sifre, rol) VALUES ('admin', 'Asvera2026!', 'admin') ON CONFLICT (kullanici_adi) DO NOTHING;")
+        c.execute("INSERT INTO kullanicilar (kullanici_adi, sifre, rol, cari_id) VALUES ('bayi1', '123456', 'bayi', %s) ON CONFLICT (kullanici_adi) DO NOTHING;", (cari_id,))
+    else:
+        c.execute("INSERT OR IGNORE INTO kullanicilar (kullanici_adi, sifre, rol) VALUES ('ASVERA', 'Asvera2026!', 'admin');")
+        c.execute("INSERT OR IGNORE INTO kullanicilar (kullanici_adi, sifre, rol) VALUES ('admin', 'Asvera2026!', 'admin');")
+        c.execute("INSERT OR IGNORE INTO kullanicilar (kullanici_adi, sifre, rol, cari_id) VALUES ('bayi1', '123456', 'bayi', %s);", (cari_id,))
+
     conn.commit()
     c.close()
     conn.close()
 
 
+DB_ERROR = ""
 try:
-    if DATABASE_URL:
-        init_db()
+    init_db()
 except Exception as e:
+    DB_ERROR = str(e)
     print(f"DB init uyarısı: {e}")
 
 
@@ -525,26 +622,42 @@ def donem_devri():
 @app.route("/login", methods=["GET", "POST"])
 def login():
     err = ""
-    conn = get_db()
-    c = conn.cursor()
-    if request.method == "POST":
-        c.execute("SELECT * FROM kullanicilar WHERE kullanici_adi=%s AND sifre=%s", (request.form["kullanici"].strip(), request.form["sifre"]))
-        u = c.fetchone()
-        if u:
-            session["logged_in"] = True
-            session["kullanici"] = u["kullanici_adi"]
-            session["rol"] = u["rol"]
-            session["cari_id"] = u["cari_id"]
-            session["sirket"] = request.form["sirket"]
-            session["sube"] = request.form["sube"]
-            session["donem"] = str(request.form["donem"])
-            c.close()
-            conn.close()
-            return redirect("/")
-        err = "<div style='background:#fee2e2;color:#991b1b;padding:8px;margin-bottom:10px;'>Hatalı giriş bilgileri.</div>"
-    c.execute("SELECT ad FROM sirketler"); sirketler = c.fetchall()
-    c.execute("SELECT ad FROM subeler"); subeler = c.fetchall()
-    c.close(); conn.close()
+    sirketler = [{"ad": "ASVERA"}]
+    subeler = [{"ad": "MERKEZ"}, {"ad": "BÜYÜKKAYACIK OSB"}]
+    try:
+        init_db()
+        conn = get_db()
+        c = conn.cursor()
+        if request.method == "POST":
+            k_adi = request.form["kullanici"].strip()
+            sifre = request.form["sifre"]
+            c.execute("SELECT * FROM kullanicilar WHERE kullanici_adi=%s AND sifre=%s", (k_adi, sifre))
+            u = c.fetchone()
+            if u:
+                session["logged_in"] = True
+                session["kullanici"] = u["kullanici_adi"]
+                session["rol"] = u["rol"]
+                session["cari_id"] = u["cari_id"]
+                session["sirket"] = request.form.get("sirket", "ASVERA")
+                session["sube"] = request.form.get("sube", "MERKEZ")
+                session["donem"] = str(request.form.get("donem", "2026"))
+                c.close()
+                conn.close()
+                return redirect("/")
+            err = "<div style='background:#fee2e2;color:#991b1b;padding:8px;margin-bottom:10px;'>Hatalı kullanıcı adı veya şifre.</div>"
+        c.execute("SELECT ad FROM sirketler")
+        rows_s = c.fetchall()
+        if rows_s:
+            sirketler = rows_s
+        c.execute("SELECT ad FROM subeler")
+        rows_b = c.fetchall()
+        if rows_b:
+            subeler = rows_b
+        c.close()
+        conn.close()
+    except Exception as e:
+        err = f"<div style='background:#fee2e2;color:#991b1b;padding:8px;margin-bottom:10px;'>Veritabanı hatası: {e}</div>"
+
     return render_template_string(BASE, active_tab="Giriş", content=f"""
     <div style="height:100vh;display:flex;align-items:center;justify-content:center;background:#3d4351;">
       <div style="background:#fff;width:360px;padding:26px;border:1px solid #94a3b8;">
@@ -555,7 +668,7 @@ def login():
           <div class="fld" style="margin-bottom:8px;"><label>Şube</label><select name="sube">{''.join(f"<option value='{x['ad']}'>{x['ad']}</option>" for x in subeler)}</select></div>
           <div class="fld" style="margin-bottom:8px;"><label>Dönem</label><select name="donem"><option value="2025">2025</option><option value="2026" selected>2026</option><option value="2027">2027</option></select></div>
           <div class="fld" style="margin-bottom:8px;"><label>Kullanıcı</label><input name="kullanici" value="ASVERA" required></div>
-          <div class="fld" style="margin-bottom:14px;"><label>Şifre</label><input type="password" name="sifre" required></div>
+          <div class="fld" style="margin-bottom:14px;"><label>Şifre</label><input type="password" name="sifre" value="Asvera2026!" required></div>
           <button type="submit" class="btn btn-dark" style="width:100%;justify-content:center;">Giriş Yap</button>
         </form>
       </div>
@@ -691,8 +804,9 @@ def yeni_fatura():
         tarih = request.form["tarih"]
         toplam = miktar * birim_fiyat * (1 + kdv / 100.0)
         no = (request.form.get("no") or "").strip() or f"{d}-{int(datetime.now().timestamp())}"
-        c.execute("INSERT INTO faturalar (donem, no, tarih, vade_tarihi, cari_id, tip, belge_turu, toplam) VALUES (%s,%s,%s,%s,%s,%s,'E-Fatura',%s) RETURNING id",
+        c.execute("INSERT INTO faturalar (donem, no, tarih, vade_tarihi, cari_id, tip, belge_turu, toplam) VALUES (%s,%s,%s,%s,%s,%s,'E-Fatura',%s)",
                   (d, no, tarih, tarih, cari_id, tip, toplam))
+        c.execute("SELECT id FROM faturalar WHERE no=%s", (no,))
         fid = c.fetchone()["id"]
         c.execute("INSERT INTO fatura_kalemleri (fatura_id, urun_id, miktar, birim_fiyat, kdv_orani) VALUES (%s,%s,%s,%s,%s)",
                   (fid, urun_id, miktar, birim_fiyat, kdv))

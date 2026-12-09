@@ -25,7 +25,7 @@ def init_db():
     CREATE TABLE IF NOT EXISTS subeler (id SERIAL PRIMARY KEY, sirket_id INTEGER, ad TEXT);
     CREATE TABLE IF NOT EXISTS urunler (id SERIAL PRIMARY KEY, kod TEXT UNIQUE, ad TEXT, birim TEXT, alis_fiyat REAL DEFAULT 0, satis_fiyat REAL DEFAULT 0, stok REAL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS cariler (id SERIAL PRIMARY KEY, kod TEXT UNIQUE, ad TEXT, tip TEXT, iskonto_orani REAL DEFAULT 0, telefon TEXT, email TEXT, adres TEXT);
-    CREATE TABLE IF NOT EXISTS faturalar (id SERIAL PRIMARY KEY, no TEXT UNIQUE, tarih TEXT, cari_id INTEGER, tip TEXT, toplam REAL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS faturalar (id SERIAL PRIMARY KEY, no TEXT UNIQUE, tarih TEXT, cari_id INTEGER, tip TEXT, toplam REAL DEFAULT 0, vade_tarihi TEXT, doviz TEXT, kur REAL);
     CREATE TABLE IF NOT EXISTS fatura_kalemleri (id SERIAL PRIMARY KEY, fatura_id INTEGER, urun_id INTEGER, miktar REAL, birim_fiyat REAL, kdv_orani REAL DEFAULT 20);
     CREATE TABLE IF NOT EXISTS kasa (id SERIAL PRIMARY KEY, ad TEXT UNIQUE, bakiye REAL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS banka (id SERIAL PRIMARY KEY, ad TEXT UNIQUE, iban TEXT, bakiye REAL DEFAULT 0);
@@ -36,27 +36,10 @@ def init_db():
     CREATE TABLE IF NOT EXISTS siparisler (id SERIAL PRIMARY KEY, cari_id INTEGER, tarih TEXT, durum TEXT DEFAULT 'bekliyor', toplam REAL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS siparis_kalemleri (id SERIAL PRIMARY KEY, siparis_id INTEGER, urun_id INTEGER, miktar REAL, birim_fiyat REAL);
     
-    -- YENİ: STOK HAREKETLERİ TABLOSU
     CREATE TABLE IF NOT EXISTS stok_hareketleri (
-        id SERIAL PRIMARY KEY, 
-        urun_id INTEGER, 
-        tarih TEXT, 
-        tip TEXT, 
-        belge_no TEXT, 
-        cari_id INTEGER,
-        giris REAL DEFAULT 0, 
-        cikis REAL DEFAULT 0, 
-        birim_fiyat REAL DEFAULT 0
+        id SERIAL PRIMARY KEY, urun_id INTEGER, tarih TEXT, tip TEXT, belge_no TEXT, cari_id INTEGER, giris REAL DEFAULT 0, cikis REAL DEFAULT 0, birim_fiyat REAL DEFAULT 0
     );
     ''')
-    
-    # Eski tablolara yeni kolonlar ekleme (Eğer yoksa)
-    try: c.execute("ALTER TABLE faturalar ADD COLUMN IF NOT EXISTS vade_tarihi TEXT;")
-    except: pass
-    try: c.execute("ALTER TABLE faturalar ADD COLUMN IF NOT EXISTS doviz TEXT;")
-    except: pass
-    try: c.execute("ALTER TABLE faturalar ADD COLUMN IF NOT EXISTS kur REAL;")
-    except: pass
     
     c.execute("INSERT INTO sirketler (ad) VALUES ('ASVERA TİCARET') ON CONFLICT (ad) DO NOTHING;")
     c.execute("SELECT id FROM sirketler WHERE ad='ASVERA TİCARET';")
@@ -96,6 +79,7 @@ BASE = """
 <title>ASVERA ERP</title>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 <style>
 :root { --primary: #4361ee; --success: #2ec4b6; --danger: #e71d36; --dark: #1e1e24; --gray: #6c757d; --border: #e9ecef; --card-shadow: 0 4px 20px rgba(0,0,0,0.05); }
 body { font-family: 'Inter', sans-serif; margin: 0; background: #f0f2f5; color: #333; display: flex; height: 100vh; overflow: hidden; }
@@ -251,11 +235,45 @@ def cikis():
 def index():
     if session.get('rol') != 'admin': return redirect('/cikis')
     conn = get_db(); c = conn.cursor()
+    
+    # Genel İstatistikler
     c.execute("SELECT COUNT(*) FROM urunler"); urun = c.fetchone()[0]
     c.execute("SELECT COUNT(*) FROM cariler"); cari = c.fetchone()[0]
     c.execute("SELECT COUNT(*) FROM siparisler WHERE durum='bekliyor'"); siparis = c.fetchone()[0]
     c.execute("SELECT COALESCE(SUM(toplam),0) FROM faturalar WHERE tip='satis'"); satis = c.fetchone()[0]
+    c.execute("SELECT COALESCE(SUM(toplam),0) FROM faturalar WHERE tip='alis'"); alis = c.fetchone()[0]
+    
+    # En Çok Satan 5 Ürün (Grafik için)
+    c.execute("""
+        SELECT u.ad, SUM(fk.miktar) as toplam_miktar 
+        FROM fatura_kalemleri fk 
+        JOIN urunler u ON u.id = fk.urun_id 
+        JOIN faturalar f ON f.id = fk.fatura_id 
+        WHERE f.tip = 'satis'
+        GROUP BY u.id, u.ad 
+        ORDER BY toplam_miktar DESC LIMIT 5
+    """)
+    en_cok_satan = c.fetchall()
+    
+    # Son 6 Ayın Satış Trendi (Grafik için)
+    c.execute("""
+        SELECT TO_CHAR(TO_DATE(tarih, 'YYYY-MM-DD'), 'YYYY-MM') as ay, SUM(toplam) as toplam
+        FROM faturalar 
+        WHERE tip = 'satis' 
+        GROUP BY ay 
+        ORDER BY ay DESC LIMIT 6
+    """)
+    aylik_satis = c.fetchall()
+    
     c.close(); conn.close()
+    
+    # Grafik Verilerini JSON'a Çevir
+    urun_isimleri = [u['ad'] for u in reversed(en_cok_satan)]
+    urun_miktarlari = [float(u['toplam_miktar']) for u in reversed(en_cok_satan)]
+    
+    aylar = [a['ay'] for a in reversed(aylik_satis)]
+    aylik_toplamlar = [float(a['toplam']) for a in reversed(aylik_satis)]
+
     return page(f"""
     <h2 style="margin-top:0; color:var(--dark);">Yönetici Paneli 👋</h2>
     <div class="dashboard-grid">
@@ -264,15 +282,62 @@ def index():
         <div class="stat-card"><div class="stat-icon" style="background: #2ec4b6;"><i class="fas fa-users"></i></div><div class="stat-info"><h3>{cari}</h3><p>Kayıtlı Cari</p></div></div>
         <div class="stat-card"><div class="stat-icon" style="background: #f39c12;"><i class="fas fa-chart-line"></i></div><div class="stat-info"><h3>{satis:,.2f} TL</h3><p>Toplam Satış</p></div></div>
     </div>
+    
+    <div style="display:grid; grid-template-columns: 1fr 1fr; gap:20px; margin-top:20px;">
+        <div class="card">
+            <div class="card-title" style="margin-bottom:15px;">Son 6 Ayın Satış Trendi</div>
+            <canvas id="satisGrafik"></canvas>
+        </div>
+        <div class="card">
+            <div class="card-title" style="margin-bottom:15px;">En Çok Satan Ürünler</div>
+            <canvas id="urunGrafik"></canvas>
+        </div>
+    </div>
+
     <div style="margin-top:40px;">
         <h3 style="color:var(--dark); margin-bottom:15px;">Hızlı İşlemler</h3>
         <div style="display:flex; gap:15px; flex-wrap:wrap;">
             <a href="/admin/siparisler" class="btn btn-primary"><i class="fas fa-check"></i> Siparişleri Onayla</a>
             <a href="/fatura/yeni" class="btn btn-success"><i class="fas fa-plus"></i> Manuel Fatura Kes</a>
+            <a href="/stok/hareketler" class="btn btn-outline"><i class="fas fa-exchange-alt"></i> Depo Hareketleri</a>
         </div>
-    </div>""")
+    </div>
+    
+    <script>
+    // Satış Grafiği
+    const ctx1 = document.getElementById('satisGrafik').getContext('2d');
+    new Chart(ctx1, {{
+        type: 'line',
+        data: {{
+            labels: {json.dumps(aylar)},
+            datasets: [{{
+                label: 'Aylık Satış (TL)',
+                data: {json.dumps(aylik_toplamlar)},
+                borderColor: '#4361ee',
+                backgroundColor: 'rgba(67, 97, 238, 0.1)',
+                fill: true,
+                tension: 0.4
+            }}]
+        }},
+        options: {{ responsive: true, plugins: {{ legend: {{ display: false }} }} }}
+    }});
 
-# --- STOK HAREKETLERİ (YENİ) ---
+    // Ürün Grafiği
+    const ctx2 = document.getElementById('urunGrafik').getContext('2d');
+    new Chart(ctx2, {{
+        type: 'doughnut',
+        data: {{
+            labels: {json.dumps(urun_isimleri)},
+            datasets: [{{
+                data: {json.dumps(urun_miktarlari)},
+                backgroundColor: ['#4361ee', '#2ec4b6', '#f39c12', '#e71d36', '#9b59b6']
+            }}]
+        }},
+        options: {{ responsive: true, plugins: {{ legend: {{ position: 'bottom' }} }} }}
+    }});
+    </script>""")
+
+# --- STOK HAREKETLERİ ---
 @app.route('/stok/hareketler')
 @login_required
 def stok_hareketler():
@@ -365,7 +430,6 @@ def admin_siparis_faturala(sid):
     for k in kalemler:
         c.execute("INSERT INTO fatura_kalemleri (fatura_id, urun_id, miktar, birim_fiyat, kdv_orani) VALUES (%s,%s,%s,%s,20)", (fid, k['urun_id'], k['miktar'], k['birim_fiyat']))
         c.execute("UPDATE urunler SET stok=stok-%s WHERE id=%s", (k['miktar'], k['urun_id']))
-        # STOK HAREKETİ EKLE
         c.execute("INSERT INTO stok_hareketleri (urun_id, tarih, tip, belge_no, cari_id, cikis, birim_fiyat) VALUES (%s, %s, 'cikis', %s, %s, %s, %s)", 
                   (k['urun_id'], date.today().isoformat(), no, siparis['cari_id'], k['miktar'], k['birim_fiyat']))
         
@@ -393,7 +457,6 @@ def urunler():
             c.execute("INSERT INTO urunler(kod,ad,birim,alis_fiyat,satis_fiyat,stok) VALUES (%s,%s,%s,%s,%s,%s) RETURNING id", 
                       (request.form['kod'], request.form['ad'], request.form['birim'], float(request.form['alis_fiyat']), float(request.form['satis_fiyat']), float(request.form['stok'])))
             uid = c.fetchone()['id']
-            # Açılış stoğu varsa harekete ekle
             if float(request.form['stok']) > 0:
                 c.execute("INSERT INTO stok_hareketleri (urun_id, tarih, tip, belge_no, giris, birim_fiyat) VALUES (%s, %s, 'giris', 'AÇILIŞ', %s, %s)", 
                           (uid, date.today().isoformat(), float(request.form['stok']), float(request.form['alis_fiyat'])))

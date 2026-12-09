@@ -1,4 +1,3 @@
-import json
 import os
 from datetime import date, datetime
 from functools import wraps
@@ -7,7 +6,7 @@ import psycopg2
 from psycopg2.extras import DictCursor
 
 app = Flask(__name__)
-app.secret_key = os.environ.get("SECRET_KEY", "asvera_opak_erp_2026")
+app.secret_key = os.environ.get("SECRET_KEY", "asvera_opak_v3_donem_2026")
 
 DATABASE_URL = os.environ.get("DATABASE_URL")
 if DATABASE_URL and DATABASE_URL.startswith("postgres://"):
@@ -16,6 +15,10 @@ if DATABASE_URL and DATABASE_URL.startswith("postgres://"):
 
 def get_db():
     return psycopg2.connect(DATABASE_URL, cursor_factory=DictCursor)
+
+
+def aktif_donem():
+    return str(session.get("donem") or "2026")
 
 
 def init_db():
@@ -27,39 +30,41 @@ def init_db():
     CREATE TABLE IF NOT EXISTS depolar (id SERIAL PRIMARY KEY, kod TEXT UNIQUE, ad TEXT, yetkili TEXT);
     CREATE TABLE IF NOT EXISTS urunler (
         id SERIAL PRIMARY KEY,
-        kod TEXT UNIQUE,
+        donem TEXT DEFAULT '2026',
+        kod TEXT,
         ad TEXT,
-        kategori TEXT DEFAULT 'Genel',
+        kategori TEXT DEFAULT 'Merdiven',
         birim TEXT DEFAULT 'Adet',
         gtip TEXT DEFAULT '',
         alis_fiyat REAL DEFAULT 0,
         satis_fiyat REAL DEFAULT 0,
         kritik_stok REAL DEFAULT 10,
-        stok REAL DEFAULT 0
+        stok REAL DEFAULT 0,
+        UNIQUE(donem, kod)
     );
     CREATE TABLE IF NOT EXISTS cariler (
         id SERIAL PRIMARY KEY,
-        kod TEXT UNIQUE,
+        donem TEXT DEFAULT '2026',
+        kod TEXT,
         ad TEXT,
         tip TEXT,
         vergi_no TEXT DEFAULT '',
         risk_limiti REAL DEFAULT 0,
         iskonto_orani REAL DEFAULT 0,
         telefon TEXT DEFAULT '',
-        adres TEXT DEFAULT ''
+        UNIQUE(donem, kod)
     );
     CREATE TABLE IF NOT EXISTS faturalar (
         id SERIAL PRIMARY KEY,
+        donem TEXT DEFAULT '2026',
         no TEXT UNIQUE,
         tarih TEXT,
         vade_tarihi TEXT,
         cari_id INTEGER,
         depo_id INTEGER DEFAULT 1,
         tip TEXT,
-        belge_turu TEXT DEFAULT 'Fatura',
-        toplam REAL DEFAULT 0,
-        doviz TEXT DEFAULT 'TRY',
-        kur REAL DEFAULT 1
+        belge_turu TEXT DEFAULT 'E-Fatura',
+        toplam REAL DEFAULT 0
     );
     CREATE TABLE IF NOT EXISTS fatura_kalemleri (
         id SERIAL PRIMARY KEY,
@@ -69,32 +74,36 @@ def init_db():
         birim_fiyat REAL,
         kdv_orani REAL DEFAULT 20
     );
-    CREATE TABLE IF NOT EXISTS stok_hareketleri (
+    CREATE TABLE IF NOT EXISTS kasa (
         id SERIAL PRIMARY KEY,
-        urun_id INTEGER,
-        depo_id INTEGER DEFAULT 1,
-        tarih TEXT,
-        tip TEXT,
-        belge_no TEXT,
-        cari_id INTEGER,
-        giris REAL DEFAULT 0,
-        cikis REAL DEFAULT 0,
-        birim_fiyat REAL DEFAULT 0
+        donem TEXT DEFAULT '2026',
+        ad TEXT,
+        doviz TEXT DEFAULT 'TRY',
+        bakiye REAL DEFAULT 0,
+        UNIQUE(donem, ad)
     );
-    CREATE TABLE IF NOT EXISTS kasa (id SERIAL PRIMARY KEY, ad TEXT UNIQUE, doviz TEXT DEFAULT 'TRY', bakiye REAL DEFAULT 0);
-    CREATE TABLE IF NOT EXISTS banka (id SERIAL PRIMARY KEY, ad TEXT UNIQUE, iban TEXT, doviz TEXT DEFAULT 'TRY', bakiye REAL DEFAULT 0);
-    CREATE TABLE IF NOT EXISTS finans_hareketleri (
+    CREATE TABLE IF NOT EXISTS banka (
         id SERIAL PRIMARY KEY,
+        donem TEXT DEFAULT '2026',
+        ad TEXT,
+        iban TEXT,
+        doviz TEXT DEFAULT 'TRY',
+        bakiye REAL DEFAULT 0,
+        UNIQUE(donem, ad)
+    );
+    CREATE TABLE IF NOT EXISTS dekontlar (
+        id SERIAL PRIMARY KEY,
+        donem TEXT DEFAULT '2026',
+        dekont_no TEXT UNIQUE,
         tarih TEXT,
         tur TEXT,
-        hesap_tipi TEXT,
-        hesap_id INTEGER,
         cari_id INTEGER,
         tutar REAL DEFAULT 0,
         aciklama TEXT
     );
     CREATE TABLE IF NOT EXISTS cek_senet (
         id SERIAL PRIMARY KEY,
+        donem TEXT DEFAULT '2026',
         portfoy_no TEXT UNIQUE,
         tur TEXT,
         yon TEXT,
@@ -112,12 +121,12 @@ def init_db():
     );
     CREATE TABLE IF NOT EXISTS is_emirleri (
         id SERIAL PRIMARY KEY,
+        donem TEXT DEFAULT '2026',
         emri_no TEXT UNIQUE,
         tarih TEXT,
         mamul_id INTEGER,
         miktar REAL DEFAULT 1,
-        depo_id INTEGER DEFAULT 1,
-        durum TEXT DEFAULT 'Planlandı'
+        durum TEXT DEFAULT 'Tamamlandı'
     );
     CREATE TABLE IF NOT EXISTS personel (
         id SERIAL PRIMARY KEY,
@@ -131,11 +140,36 @@ def init_db():
     );
     CREATE TABLE IF NOT EXISTS sabit_giderler (
         id SERIAL PRIMARY KEY,
+        donem TEXT DEFAULT '2026',
         donem_ay TEXT,
         kategori TEXT,
         ad TEXT,
         tutar REAL DEFAULT 0,
         aciklama TEXT
+    );
+    CREATE TABLE IF NOT EXISTS servis_kayitlari (
+        id SERIAL PRIMARY KEY,
+        donem TEXT DEFAULT '2026',
+        servis_no TEXT UNIQUE,
+        tarih TEXT,
+        cari_id INTEGER,
+        urun_ad TEXT,
+        ariza TEXT,
+        tutar REAL DEFAULT 0,
+        durum TEXT DEFAULT 'Açık'
+    );
+    CREATE TABLE IF NOT EXISTS pazaryeri_siparisler (
+        id SERIAL PRIMARY KEY,
+        donem TEXT DEFAULT '2026',
+        platform TEXT,
+        siparis_no TEXT UNIQUE,
+        tarih TEXT,
+        musteri_ad TEXT,
+        urun_ad TEXT,
+        miktar REAL DEFAULT 1,
+        tutar REAL DEFAULT 0,
+        komisyon REAL DEFAULT 0,
+        kargo REAL DEFAULT 0
     );
     CREATE TABLE IF NOT EXISTS kullanicilar (
         id SERIAL PRIMARY KEY,
@@ -146,45 +180,38 @@ def init_db():
     );
     CREATE TABLE IF NOT EXISTS siparisler (
         id SERIAL PRIMARY KEY,
+        donem TEXT DEFAULT '2026',
         cari_id INTEGER,
         tarih TEXT,
         durum TEXT DEFAULT 'bekliyor',
         toplam REAL DEFAULT 0
     );
-    CREATE TABLE IF NOT EXISTS siparis_kalemleri (
-        id SERIAL PRIMARY KEY,
-        siparis_id INTEGER,
-        urun_id INTEGER,
-        miktar REAL,
-        birim_fiyat REAL
-    );
     """)
 
-    c.execute("ALTER TABLE urunler ADD COLUMN IF NOT EXISTS kategori TEXT DEFAULT 'Genel';")
-    c.execute("ALTER TABLE urunler ADD COLUMN IF NOT EXISTS kritik_stok REAL DEFAULT 10;")
-    c.execute("ALTER TABLE faturalar ADD COLUMN IF NOT EXISTS belge_turu TEXT DEFAULT 'Fatura';")
-    c.execute("ALTER TABLE sabit_giderler ADD COLUMN IF NOT EXISTS donem_ay TEXT;")
+    for tbl in ["urunler", "cariler", "faturalar", "kasa", "banka", "dekontlar", "cek_senet", "is_emirleri", "sabit_giderler", "servis_kayitlari", "pazaryeri_siparisler", "siparisler"]:
+        c.execute(f"ALTER TABLE {tbl} ADD COLUMN IF NOT EXISTS donem TEXT DEFAULT '2026';")
 
-    c.execute("INSERT INTO sirketler (ad) VALUES ('ASVERA EV ÜRÜNLERİ LTD. ŞTİ.') ON CONFLICT (ad) DO NOTHING;")
-    c.execute("SELECT id FROM sirketler LIMIT 1;")
+    c.execute("INSERT INTO sirketler (ad) VALUES ('ASVERA') ON CONFLICT (ad) DO NOTHING;")
+    c.execute("SELECT id FROM sirketler WHERE ad='ASVERA';")
     s_row = c.fetchone()
     if s_row:
-        c.execute("SELECT id FROM subeler WHERE ad='BÜYÜKKAYACIK OSB MERKEZ'")
-        if not c.fetchone():
-            c.execute("INSERT INTO subeler (sirket_id, ad) VALUES (%s, 'BÜYÜKKAYACIK OSB MERKEZ');", (s_row["id"],))
+        for sb in ["MERKEZ", "BÜYÜKKAYACIK OSB"]:
+            c.execute("SELECT id FROM subeler WHERE ad=%s", (sb,))
+            if not c.fetchone():
+                c.execute("INSERT INTO subeler (sirket_id, ad) VALUES (%s, %s);", (s_row["id"], sb))
 
-    c.execute("INSERT INTO depolar (kod, ad, yetkili) VALUES ('D-01', 'Ana Mamul Deposu', 'Depo Sorumlusu') ON CONFLICT (kod) DO NOTHING;")
-    c.execute("INSERT INTO depolar (kod, ad, yetkili) VALUES ('D-02', 'Hammadde & Profil Deposu', 'Üretim Şefi') ON CONFLICT (kod) DO NOTHING;")
-    c.execute("INSERT INTO kasa (ad, doviz, bakiye) VALUES ('Merkez TL Kasa', 'TRY', 0) ON CONFLICT (ad) DO NOTHING;")
+    c.execute("INSERT INTO depolar (kod, ad, yetkili) VALUES ('D-01', 'MERKEZ MAMUL DEPOSU', 'Depo Sorumlusu') ON CONFLICT (kod) DO NOTHING;")
+    c.execute("INSERT INTO kasa (donem, ad, doviz, bakiye) VALUES ('2026', 'MERKEZ TL KASA', 'TRY', 0) ON CONFLICT (donem, ad) DO NOTHING;")
 
-    c.execute("SELECT id FROM cariler WHERE kod='120-01'")
+    c.execute("SELECT id FROM cariler WHERE donem='2026' AND kod='120-01'")
     cari = c.fetchone()
     if not cari:
-        c.execute("INSERT INTO cariler (kod, ad, tip, iskonto_orani, risk_limiti) VALUES ('120-01', 'Örnek Anadolu Yapı Market', 'musteri', 10, 250000) RETURNING id")
+        c.execute("INSERT INTO cariler (donem, kod, ad, tip, iskonto_orani, risk_limiti) VALUES ('2026', '120-01', 'ANADOLU YAPI MARKET A.Ş.', 'musteri', 10, 250000) RETURNING id")
         cari_id = c.fetchone()["id"]
     else:
         cari_id = cari["id"]
 
+    c.execute("INSERT INTO kullanicilar (kullanici_adi, sifre, rol) VALUES ('ASVERA', 'Asvera2026!', 'admin') ON CONFLICT (kullanici_adi) DO NOTHING;")
     c.execute("INSERT INTO kullanicilar (kullanici_adi, sifre, rol) VALUES ('admin', 'Asvera2026!', 'admin') ON CONFLICT (kullanici_adi) DO NOTHING;")
     c.execute("INSERT INTO kullanicilar (kullanici_adi, sifre, rol, cari_id) VALUES ('bayi1', '123456', 'bayi', %s) ON CONFLICT (kullanici_adi) DO NOTHING;", (cari_id,))
     conn.commit()
@@ -214,298 +241,187 @@ BASE = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ASVERA ERP | Kurumsal Yönetim Sistemi</title>
-<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<title>Opak ERP Software V.3 | ASVERA</title>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 <style>
-:root {
-  --bg: #f3f5f9;
-  --surface: #ffffff;
-  --sidebar: #0f172a;
-  --sidebar-hover: #1e293b;
-  --primary: #2563eb;
-  --primary-dark: #1d4ed8;
-  --success: #059669;
-  --warning: #d97706;
-  --danger: #dc2626;
-  --text: #0f172a;
-  --muted: #64748b;
-  --border: #e2e8f0;
-  --radius: 10px;
-}
 * { box-sizing: border-box; }
-body {
-  margin: 0;
-  font-family: 'Plus Jakarta Sans', sans-serif;
-  background: var(--bg);
-  color: var(--text);
-  display: flex;
-  height: 100vh;
-  overflow: hidden;
-  font-size: 13.5px;
+html, body {
+  margin: 0; padding: 0; height: 100%;
+  font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+  font-size: 12px; background: #d8dce3; color: #1e293b; overflow: hidden;
 }
 a { text-decoration: none; color: inherit; }
-.sidebar {
-  width: 260px;
-  background: var(--sidebar);
-  color: #cbd5e1;
-  display: flex;
-  flex-direction: column;
-  flex-shrink: 0;
-  border-right: 1px solid #1e293b;
+.top-menubar {
+  background: #3d4351; color: #f1f5f9; display: flex; align-items: center;
+  flex-wrap: wrap; min-height: 30px; padding: 0 6px; border-bottom: 1px solid #2b303b;
+  position: relative; z-index: 1000;
 }
-.brand {
-  padding: 18px 20px;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  border-bottom: 1px solid rgba(255,255,255,0.08);
-  color: #fff;
+.menu-root { position: relative; }
+.menu-root > a { display: block; padding: 7px 9px; font-size: 11.5px; color: #f8fafc; white-space: nowrap; }
+.menu-root:hover > a { background: #525a6c; color: #fff; }
+.dropdown {
+  display: none; position: absolute; top: 100%; left: 0; min-width: 215px;
+  background: #ffffff; color: #1e293b; border: 1px solid #94a3b8;
+  box-shadow: 0 6px 18px rgba(0,0,0,0.22); z-index: 2000;
 }
-.brand-logo {
-  width: 36px;
-  height: 36px;
-  border-radius: 9px;
-  background: linear-gradient(135deg, #2563eb, #38bdf8);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-weight: 700;
-  font-size: 16px;
+.menu-root:hover .dropdown { display: block; }
+.dropdown a {
+  display: flex; align-items: center; gap: 8px; padding: 7px 12px;
+  font-size: 12px; border-bottom: 1px solid #f1f5f9; color: #1e293b;
 }
-.brand-text strong { display: block; font-size: 15px; letter-spacing: 0.3px; }
-.brand-text span { font-size: 11px; color: #94a3b8; }
-.nav { flex: 1; overflow-y: auto; padding: 12px 10px; }
-.nav-group {
-  font-size: 10px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: #64748b;
-  padding: 14px 12px 6px;
+.dropdown a:hover { background: #2563eb; color: #ffffff; }
+.workspace { display: flex; height: calc(100vh - 58px); }
+.left-rail {
+  width: 38px; background: #3d4351; display: flex; flex-direction: column;
+  align-items: center; padding-top: 6px; border-right: 1px solid #2b303b;
+  flex-shrink: 0; overflow-y: auto;
 }
-.nav-link {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 12px;
-  border-radius: 8px;
-  color: #cbd5e1;
-  font-weight: 500;
-  margin-bottom: 2px;
-  transition: all 0.15s ease;
+.rail-btn {
+  width: 34px; height: 31px; display: flex; align-items: center; justify-content: center;
+  color: #e2e8f0; font-size: 13px; border-radius: 3px; margin-bottom: 2px;
 }
-.nav-link:hover { background: var(--sidebar-hover); color: #fff; }
-.nav-link.active { background: var(--primary); color: #fff; font-weight: 600; }
-.nav-link i { width: 18px; text-align: center; font-size: 13px; }
-.main { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
-.topbar {
-  height: 60px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
-  padding: 0 24px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-shrink: 0;
+.rail-btn:hover { background: #525a6c; color: #fff; }
+.center-pane { flex: 1; display: flex; flex-direction: column; background: #d8dce3; overflow: hidden; }
+.tab-strip {
+  height: 26px; background: #cfd5df; border-bottom: 1px solid #b4bcc8;
+  display: flex; align-items: flex-end; padding: 0 6px; gap: 4px;
 }
-.company-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  background: #f8fafc;
-  border: 1px solid var(--border);
-  padding: 6px 12px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 600;
-  color: #334155;
+.tab-item {
+  background: #ffffff; border: 1px solid #b4bcc8; border-bottom: none;
+  padding: 4px 10px; font-size: 11.5px; font-weight: 600; color: #334155;
+  border-radius: 3px 3px 0 0; display: inline-flex; align-items: center; gap: 8px;
 }
-.content { flex: 1; overflow-y: auto; padding: 24px; }
-.page-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 20px;
-  flex-wrap: wrap;
-  gap: 12px;
+.tab-close {
+  background: #94a3b8; color: #fff; border-radius: 50%; width: 13px; height: 13px;
+  display: inline-flex; align-items: center; justify-content: center; font-size: 9px;
 }
-.page-head h1 { margin: 0; font-size: 20px; font-weight: 700; color: var(--text); }
-.page-head p { margin: 3px 0 0; font-size: 12.5px; color: var(--muted); }
-.kpi-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-  gap: 16px;
-  margin-bottom: 20px;
+.canvas-area { flex: 1; overflow: auto; padding: 10px 14px; }
+.metro-row { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 4px; }
+.tile {
+  width: 118px; height: 68px; padding: 7px 8px; display: flex; flex-direction: column;
+  justify-content: space-between; cursor: pointer; user-select: none;
 }
-.kpi {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 18px;
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  box-shadow: 0 1px 2px rgba(15,23,42,0.03);
+.tile:hover { filter: brightness(1.06); outline: 2px solid #1e293b; }
+.tile-win { width: 14px; height: 14px; display: grid; grid-template-columns: 1fr 1fr; gap: 2px; }
+.tile-win span { background: currentColor; display: block; }
+.tile-label { font-size: 11px; font-weight: 600; text-align: right; line-height: 1.15; }
+.status-bar {
+  height: 28px; background: #f1f3f6; border-top: 1px solid #b8c0cc;
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 0 10px; font-size: 11.5px; color: #1e293b;
 }
-.kpi span { font-size: 12px; color: var(--muted); font-weight: 600; display: block; }
-.kpi strong { font-size: 21px; font-weight: 700; margin-top: 6px; display: block; color: var(--text); }
-.kpi-icon {
-  width: 40px;
-  height: 40px;
-  border-radius: 9px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 16px;
+.status-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.status-select { padding: 1px 6px; font-size: 11px; border: 1px solid #cbd5e1; background: #fff; height: 20px; }
+.win-panel { background: #ffffff; border: 1px solid #aeb7c4; border-radius: 3px; padding: 14px; margin-bottom: 12px; }
+.win-header {
+  display: flex; justify-content: space-between; align-items: center;
+  padding-bottom: 8px; margin-bottom: 12px; border-bottom: 1px solid #e2e8f0;
 }
-.card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 20px;
-  margin-bottom: 20px;
-  box-shadow: 0 1px 2px rgba(15,23,42,0.03);
-}
-.card-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 16px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--border);
-}
-.card-head h3 { margin: 0; font-size: 15px; font-weight: 700; }
-.form-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
-  gap: 12px;
-}
-.field label {
-  display: block;
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--muted);
-  margin-bottom: 5px;
-  text-transform: uppercase;
-}
-input, select, textarea {
-  width: 100%;
-  padding: 9px 11px;
-  border: 1px solid #cbd5e1;
-  border-radius: 7px;
-  font-family: inherit;
-  font-size: 13px;
-  background: #fff;
-  color: var(--text);
-}
-input:focus, select:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px rgba(37,99,235,0.12); }
+.win-header h2 { margin: 0; font-size: 14px; font-weight: 700; color: #0f172a; }
+.form-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 10px; }
+.fld label { display: block; font-size: 11px; font-weight: 600; color: #475569; margin-bottom: 3px; }
+input, select { width: 100%; padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 3px; font-size: 12px; background: #fff; }
 .btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 9px 15px;
-  border-radius: 7px;
-  border: none;
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: 0.15s;
+  padding: 6px 12px; border: 1px solid transparent; border-radius: 3px; font-size: 12px;
+  font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
 }
-.btn-primary { background: var(--primary); color: #fff; }
-.btn-primary:hover { background: var(--primary-dark); }
-.btn-success { background: var(--success); color: #fff; }
-.btn-danger { background: var(--danger); color: #fff; }
-.btn-ghost { background: #f8fafc; border: 1px solid var(--border); color: #334155; }
-.btn-sm { padding: 6px 10px; font-size: 12px; }
-.table-wrap { overflow-x: auto; }
-table { width: 100%; border-collapse: collapse; }
+.btn-blue { background: #2563eb; color: #fff; }
+.btn-green { background: #059669; color: #fff; }
+.btn-dark { background: #3d4351; color: #fff; }
+table { width: 100%; border-collapse: collapse; background: #fff; }
 th {
-  background: #f8fafc;
-  color: #475569;
-  font-size: 11px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  padding: 11px 12px;
-  text-align: left;
-  border-bottom: 1px solid var(--border);
+  background: #e9edf4; color: #1e293b; font-size: 11px; font-weight: 700;
+  padding: 7px 9px; text-align: left; border: 1px solid #cbd5e1;
 }
-td { padding: 11px 12px; border-bottom: 1px solid #f1f5f9; font-size: 13px; }
-tr:hover td { background: #f8fafc; }
-.badge {
-  display: inline-block;
-  padding: 3px 9px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 700;
-}
-.b-green { background: #dcfce7; color: #166534; }
-.b-red { background: #fee2e2; color: #991b1b; }
-.b-amber { background: #fef3c7; color: #92400e; }
-.b-blue { background: #dbeafe; color: #1e40af; }
-.grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
-@media (max-width: 960px) {
-  .grid-2 { grid-template-columns: 1fr; }
-  .sidebar { width: 64px; }
-  .brand-text, .nav-group, .nav-link span { display: none; }
-  .nav-link { justify-content: center; }
-}
+td { padding: 6px 9px; border: 1px solid #e2e8f0; font-size: 12px; }
+tr:hover td { background: #f1f5f9; }
+.badge { padding: 2px 7px; border-radius: 3px; font-size: 11px; font-weight: 700; }
+.bg-ok { background: #dcfce7; color: #166534; }
+.bg-warn { background: #fef3c7; color: #92400e; }
+.bg-err { background: #fee2e2; color: #991b1b; }
 </style>
 </head>
 <body>
 {% if session.get('logged_in') %}
-<aside class="sidebar">
-  <div class="brand">
-    <div class="brand-logo">A</div>
-    <div class="brand-text"><strong>ASVERA ERP</strong><span>Opak Çekirdek Sürümü</span></div>
+<div class="top-menubar">
+  <div class="menu-root">
+    <a href="/">Dosya</a>
+    <div class="dropdown">
+      <a href="/"><i class="fas fa-th"></i> Hızlı Menü</a>
+      <a href="/donem-devri"><i class="fas fa-sync-alt"></i> Dönem Devri (Yeni Yıl Devri)</a>
+      <a href="/cikis"><i class="fas fa-sign-out-alt"></i> Oturumu Kapat</a>
+    </div>
   </div>
-  <nav class="nav">
-    {% if session.get('rol') == 'admin' %}
-      <div class="nav-group">Yönetim & Analiz</div>
-      <a href="/" class="nav-link {% if request.path == '/' %}active{% endif %}"><i class="fas fa-grid-2 fas fa-th-large"></i><span>Kokpit / Özet</span></a>
-      <a href="/finans/raporlar" class="nav-link {% if request.path == '/finans/raporlar' %}active{% endif %}"><i class="fas fa-chart-pie"></i><span>Aylık P&L ve Raporlar</span></a>
-      <a href="/sabit-giderler" class="nav-link {% if request.path == '/sabit-giderler' %}active{% endif %}"><i class="fas fa-file-invoice-dollar"></i><span>Sabit Giderler</span></a>
+  <div class="menu-root"><a href="/finans/raporlar">İşlemler</a><div class="dropdown"><a href="/finans/raporlar">Aylık Kâr-Zarar (P&L)</a><a href="/sabit-giderler">Sabit Giderler</a><a href="/donem-devri">Dönem Devri</a></div></div>
+  <div class="menu-root"><a href="/stok">Stok ve Hizmet</a><div class="dropdown"><a href="/stok">Stok Kartı Tanım</a><a href="/depolar">Stok Durumu</a></div></div>
+  <div class="menu-root"><a href="/cariler">Cari</a><div class="dropdown"><a href="/cariler">Cari Durumu</a><a href="/finans/raporlar">Borç Alacak</a></div></div>
+  <div class="menu-root"><a href="/faturalar">Fatura</a><div class="dropdown"><a href="/fatura/yeni?tip=satis">Satış Fatura</a><a href="/fatura/yeni?tip=alis">Alış Fatura</a><a href="/faturalar">Fatura Rapor</a></div></div>
+  <div class="menu-root"><a href="/kasa">Kasa</a><div class="dropdown"><a href="/kasa">Kasa</a><a href="/kasa">Kasa Son Durum Rapor</a></div></div>
+  <div class="menu-root"><a href="/kasa">Banka</a><div class="dropdown"><a href="/kasa">Banka Hesapları</a><a href="/dekont">EFT / Havale İşlemleri</a><a href="/cek-senet">Kredi ve Çek - Senet Öde</a></div></div>
+  <div class="menu-root"><a href="/dekont">Dekont</a></div>
+  <div class="menu-root"><a href="/cek-senet">Çek ve Senet</a><div class="dropdown"><a href="/cek-senet">Çek Kayıt</a><a href="/cek-senet">Senet Kayıt</a><a href="/cek-senet">Çek Listesi</a><a href="/cek-senet">Senet Listesi</a></div></div>
+  <div class="menu-root"><a href="/uretim">Üretim</a><div class="dropdown"><a href="/uretim">Üretim Yönetim</a><a href="/uretim">Üretim Sonu Veri Girişi</a></div></div>
+  <div class="menu-root"><a href="/personel">Personel</a></div>
+  <div class="menu-root"><a href="/perakende">Perakende Satış</a></div>
+  <div class="menu-root"><a href="/muhasebe">Muhasebe</a></div>
+  <div class="menu-root"><a href="/e-islemler">E-İşlemler</a><div class="dropdown"><a href="/e-islemler">Gidecek E-Faturalar</a><a href="/e-islemler">Gidecek E-Arşiv Faturalar</a><a href="/e-islemler">Gelen Alış Faturaları</a><a href="/e-islemler">Mükellef Listesi Al</a></div></div>
+  <div class="menu-root"><a href="/servisler">Servisler</a></div>
+  <div class="menu-root"><a href="/pazaryeri">Sanal Pazar İşlemleri</a></div>
+  <div class="menu-root"><a href="/depolar">Yönetim</a></div>
+  <div class="menu-root"><a href="/finans/raporlar">Yönetimsel Raporlar</a></div>
+  <div class="menu-root"><a href="/sabit-giderler">Özel Raporlar</a></div>
+  <div class="menu-root"><a href="/bayi">Özel Programlar</a></div>
+  <div class="menu-root"><a href="/bayi">Mağaza & Mobil</a></div>
+  <div class="menu-root"><a href="/">Yardım</a></div>
+</div>
 
-      <div class="nav-group">Stok & Üretim (MRP)</div>
-      <a href="/stok" class="nav-link {% if request.path == '/stok' %}active{% endif %}"><i class="fas fa-boxes-stacked fas fa-boxes"></i><span>Stok Kartları</span></a>
-      <a href="/depolar" class="nav-link {% if request.path == '/depolar' %}active{% endif %}"><i class="fas fa-warehouse"></i><span>Çoklu Depo & Hareket</span></a>
-      <a href="/uretim" class="nav-link {% if request.path == '/uretim' %}active{% endif %}"><i class="fas fa-industry"></i><span>Üretim Reçete & İş Emri</span></a>
-
-      <div class="nav-group">Satış, Satınalma & B2B</div>
-      <a href="/cariler" class="nav-link {% if request.path == '/cariler' %}active{% endif %}"><i class="fas fa-address-book"></i><span>Cari Hesap & Risk</span></a>
-      <a href="/fatura/yeni" class="nav-link {% if request.path == '/fatura/yeni' %}active{% endif %}"><i class="fas fa-file-circle-plus fas fa-plus-square"></i><span>Fatura / İrsaliye Kes</span></a>
-      <a href="/faturalar" class="nav-link {% if request.path == '/faturalar' %}active{% endif %}"><i class="fas fa-file-invoice"></i><span>Fatura & İrsaliye Listesi</span></a>
-      <a href="/siparisler" class="nav-link {% if request.path == '/siparisler' %}active{% endif %}"><i class="fas fa-truck-fast fas fa-shopping-cart"></i><span>Bayi Siparişleri</span></a>
-
-      <div class="nav-group">Finans, Muhasebe & İK</div>
-      <a href="/kasa" class="nav-link {% if request.path == '/kasa' %}active{% endif %}"><i class="fas fa-landmark"></i><span>Kasa & Banka</span></a>
-      <a href="/cek-senet" class="nav-link {% if request.path == '/cek-senet' %}active{% endif %}"><i class="fas fa-money-check-dollar fas fa-money-check"></i><span>Çek / Senet Portföyü</span></a>
-      <a href="/muhasebe" class="nav-link {% if request.path == '/muhasebe' %}active{% endif %}"><i class="fas fa-scale-balanced fas fa-balance-scale"></i><span>Genel Muhasebe & Mizan</span></a>
-      <a href="/personel" class="nav-link {% if request.path == '/personel' %}active{% endif %}"><i class="fas fa-id-card"></i><span>Personel & Bordro</span></a>
-    {% else %}
-      <div class="nav-group">Bayi Portalı</div>
-      <a href="/bayi" class="nav-link {% if request.path == '/bayi' %}active{% endif %}"><i class="fas fa-store"></i><span>B2B Katalog & Sipariş</span></a>
-    {% endif %}
-  </nav>
-</aside>
-
-<div class="main">
-  <header class="topbar">
-    <div class="company-pill">
-      <i class="fas fa-building" style="color:var(--primary)"></i>
-      {{ session.get('sirket') }} • {{ session.get('sube') }} • Dönem {{ session.get('donem') }}
+<div class="workspace">
+  <div class="left-rail">
+    <a href="/" class="rail-btn" title="Hızlı Menü"><i class="fas fa-arrow-right"></i></a>
+    <a href="/depolar" class="rail-btn" title="Depo"><i class="fas fa-dolly"></i></a>
+    <a href="/cariler" class="rail-btn" title="Cari"><i class="fas fa-user"></i></a>
+    <a href="/stok" class="rail-btn" title="Stok"><i class="fas fa-file-alt"></i></a>
+    <a href="/kasa" class="rail-btn" title="Kasa/Banka"><i class="fas fa-money-bill-wave"></i></a>
+    <a href="/donem-devri" class="rail-btn" title="Dönem Devri"><i class="fas fa-sync-alt"></i></a>
+    <a href="/faturalar" class="rail-btn" title="Fatura"><i class="fas fa-file-invoice"></i></a>
+    <a href="/cek-senet" class="rail-btn" title="Çek/Senet"><i class="fas fa-money-check"></i></a>
+    <a href="/uretim" class="rail-btn" title="Üretim"><i class="fas fa-cog"></i></a>
+    <a href="/pazaryeri" class="rail-btn" title="Pazaryeri"><i class="fas fa-shopping-cart"></i></a>
+    <a href="/finans/raporlar" class="rail-btn" title="Raporlar"><i class="fas fa-chart-line"></i></a>
+  </div>
+  <div class="center-pane">
+    <div class="tab-strip">
+      <div class="tab-item">
+        <span>{{ active_tab or 'Hızlı Menü' }} • Dönem {{ session.get('donem', '2026') }}</span>
+        <a href="/" class="tab-close">×</a>
+      </div>
     </div>
-    <div style="display:flex; align-items:center; gap:12px;">
-      <span style="font-weight:600; color:#334155;"><i class="fas fa-user-shield" style="color:var(--primary)"></i> {{ session.get('kullanici') }}</span>
-      <a href="/cikis" class="btn btn-ghost btn-sm" style="color:var(--danger);"><i class="fas fa-power-off"></i> Çıkış</a>
+    <div class="canvas-area">
+      {{ content|safe }}
     </div>
-  </header>
-  <main class="content">
-    {{ content|safe }}
-  </main>
+  </div>
+</div>
+
+<div class="status-bar">
+  <div class="status-left">
+    <span>Şirket <strong>{{ session.get('sirket', 'ASVERA') }}</strong></span>
+    <span>Şube <strong>{{ session.get('sube', 'MERKEZ') }}</strong></span>
+    <form method="post" action="/context-degistir" style="display:inline-flex;align-items:center;gap:6px;margin:0;">
+      <select name="sube" class="status-select" onchange="this.form.submit()">
+        <option value="MERKEZ" {% if session.get('sube')=='MERKEZ' %}selected{% endif %}>Şube Değiştir (MERKEZ)</option>
+        <option value="BÜYÜKKAYACIK OSB" {% if session.get('sube')=='BÜYÜKKAYACIK OSB' %}selected{% endif %}>BÜYÜKKAYACIK OSB</option>
+      </select>
+      <span>Dönem <strong>{{ session.get('donem', '2026') }}</strong></span>
+      <select name="donem" class="status-select" onchange="this.form.submit()">
+        <option value="2025" {% if session.get('donem')=='2025' %}selected{% endif %}>Dönem Değiştir (2025)</option>
+        <option value="2026" {% if session.get('donem')=='2026' %}selected{% endif %}>Dönem Değiştir (2026)</option>
+        <option value="2027" {% if session.get('donem')=='2027' %}selected{% endif %}>Dönem Değiştir (2027)</option>
+      </select>
+    </form>
+    <a href="/donem-devri" style="color:#1d4ed8;font-weight:700;">[Dönem Devri Yap]</a>
+    <span>Kullanıcı <strong>{{ session.get('kullanici', 'ASVERA') }}</strong></span>
+  </div>
+  <div style="font-weight:700;color:#334155;">OPAK ERP | DÖNEM İZOLASYONLU</div>
 </div>
 {% else %}
   {{ content|safe }}
@@ -514,8 +430,91 @@ tr:hover td { background: #f8fafc; }
 </html>"""
 
 
-def page(html):
-    return render_template_string(BASE, content=html)
+def page(html, tab="Hızlı Menü"):
+    return render_template_string(BASE, content=html, active_tab=tab)
+
+
+def tile(href, label, bg, fg="#ffffff"):
+    return f"""
+    <a href="{href}" class="tile" style="background:{bg};color:{fg};">
+      <div class="tile-win"><span></span><span></span><span></span><span></span></div>
+      <div class="tile-label">{label}</div>
+    </a>
+    """
+
+
+@app.route("/context-degistir", methods=["POST"])
+@login_required
+def context_degistir():
+    if request.form.get("sube"):
+        session["sube"] = request.form["sube"]
+    if request.form.get("donem"):
+        session["donem"] = str(request.form["donem"])
+    return redirect(request.referrer or "/")
+
+
+@app.route("/donem-devri", methods=["GET", "POST"])
+@login_required
+def donem_devri():
+    mesaj = ""
+    conn = get_db()
+    c = conn.cursor()
+    if request.method == "POST":
+        kaynak = str(request.form["kaynak_donem"])
+        hedef = str(request.form["hedef_donem"])
+        if kaynak == hedef:
+            mesaj = "<div class='badge bg-err' style='padding:8px;margin-bottom:10px;'>Kaynak ve hedef dönem aynı olamaz.</div>"
+        else:
+            # 1. Stok devri
+            c.execute("SELECT kod, ad, kategori, birim, gtip, alis_fiyat, satis_fiyat, kritik_stok, stok FROM urunler WHERE donem=%s", (kaynak,))
+            for u in c.fetchall():
+                c.execute("""
+                    INSERT INTO urunler (donem, kod, ad, kategori, birim, gtip, alis_fiyat, satis_fiyat, kritik_stok, stok)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    ON CONFLICT (donem, kod) DO UPDATE SET stok = EXCLUDED.stok, alis_fiyat = EXCLUDED.alis_fiyat, satis_fiyat = EXCLUDED.satis_fiyat
+                """, (hedef, u["kod"], u["ad"], u["kategori"], u["birim"], u["gtip"], u["alis_fiyat"], u["satis_fiyat"], u["kritik_stok"], u["stok"]))
+
+            # 2. Cari devri
+            c.execute("SELECT kod, ad, tip, vergi_no, risk_limiti, iskonto_orani, telefon FROM cariler WHERE donem=%s", (kaynak,))
+            for cr in c.fetchall():
+                c.execute("""
+                    INSERT INTO cariler (donem, kod, ad, tip, vergi_no, risk_limiti, iskonto_orani, telefon)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+                    ON CONFLICT (donem, kod) DO NOTHING
+                """, (hedef, cr["kod"], cr["ad"], cr["tip"], cr["vergi_no"], cr["risk_limiti"], cr["iskonto_orani"], cr["telefon"]))
+
+            # 3. Kasa & Banka bakiye devri
+            c.execute("SELECT ad, doviz, bakiye FROM kasa WHERE donem=%s", (kaynak,))
+            for k in c.fetchall():
+                c.execute("""
+                    INSERT INTO kasa (donem, ad, doviz, bakiye) VALUES (%s,%s,%s,%s)
+                    ON CONFLICT (donem, ad) DO UPDATE SET bakiye = EXCLUDED.bakiye
+                """, (hedef, k["ad"], k["doviz"], k["bakiye"]))
+
+            c.execute("SELECT ad, iban, doviz, bakiye FROM banka WHERE donem=%s", (kaynak,))
+            for b in c.fetchall():
+                c.execute("""
+                    INSERT INTO banka (donem, ad, iban, doviz, bakiye) VALUES (%s,%s,%s,%s,%s)
+                    ON CONFLICT (donem, ad) DO UPDATE SET bakiye = EXCLUDED.bakiye
+                """, (hedef, b["ad"], b["iban"], b["doviz"], b["bakiye"]))
+
+            conn.commit()
+            session["donem"] = hedef
+            mesaj = f"<div class='badge bg-ok' style='padding:8px;margin-bottom:10px;'>{kaynak} döneminden {hedef} dönemine stok, cari ve kasa/banka bakiyeleri devredildi. Aktif dönem: {hedef}</div>"
+
+    c.close()
+    conn.close()
+    return page(f"""
+    <div class="win-panel">
+      <div class="win-header"><h2>Dönem Devri (Stok, Cari ve Nakit Bakiye Devri)</h2></div>
+      {mesaj}
+      <form method="post" class="form-row">
+        <div class="fld"><label>Kaynak Dönem</label><select name="kaynak_donem"><option value="2025">2025</option><option value="2026" selected>2026</option><option value="2027">2027</option></select></div>
+        <div class="fld"><label>Hedef Dönem</label><select name="hedef_donem"><option value="2026">2026</option><option value="2027" selected>2027</option></select></div>
+        <div class="fld" style="display:flex;align-items:flex-end;"><button type="submit" class="btn btn-green">Devir İşlemini Başlat</button></div>
+      </form>
+    </div>
+    """, tab="Dönem Devri")
 
 
 @app.route("/login", methods=["GET", "POST"])
@@ -533,39 +532,26 @@ def login():
             session["cari_id"] = u["cari_id"]
             session["sirket"] = request.form["sirket"]
             session["sube"] = request.form["sube"]
-            session["donem"] = request.form["donem"]
+            session["donem"] = str(request.form["donem"])
             c.close()
             conn.close()
-            return redirect("/" if u["rol"] == "admin" else "/bayi")
-        err = "<div style='background:#fee2e2;color:#991b1b;padding:10px;border-radius:8px;margin-bottom:14px;font-weight:600;'>Kullanıcı adı veya şifre hatalı.</div>"
-
-    c.execute("SELECT ad FROM sirketler")
-    sirketler = c.fetchall()
-    c.execute("SELECT ad FROM subeler")
-    subeler = c.fetchall()
-    c.close()
-    conn.close()
-
-    s_opt = "".join(f"<option value='{x['ad']}'>{x['ad']}</option>" for x in sirketler)
-    sb_opt = "".join(f"<option value='{x['ad']}'>{x['ad']}</option>" for x in subeler)
-    d_opt = "".join(f"<option value='{y}' {'selected' if y==2026 else ''}>{y}</option>" for y in range(2024, 2030))
-
-    return render_template_string(BASE, content=f"""
-    <div style="width:100%;height:100vh;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at top right,#1e3a8a,#0f172a);">
-      <div style="background:#fff;width:100%;max-width:410px;padding:34px;border-radius:14px;box-shadow:0 25px 50px rgba(0,0,0,0.35);">
-        <div style="text-align:center;margin-bottom:22px;">
-          <div style="width:48px;height:48px;background:#2563eb;color:#fff;border-radius:12px;display:inline-flex;align-items:center;justify-content:center;font-size:20px;font-weight:700;margin-bottom:10px;">A</div>
-          <h2 style="margin:0;font-size:21px;">ASVERA ERP</h2>
-          <p style="margin:4px 0 0;color:#64748b;font-size:12.5px;">Kurumsal Kaynak Planlama & Ön Muhasebe</p>
-        </div>
+            return redirect("/")
+        err = "<div style='background:#fee2e2;color:#991b1b;padding:8px;margin-bottom:10px;'>Hatalı giriş bilgileri.</div>"
+    c.execute("SELECT ad FROM sirketler"); sirketler = c.fetchall()
+    c.execute("SELECT ad FROM subeler"); subeler = c.fetchall()
+    c.close(); conn.close()
+    return render_template_string(BASE, active_tab="Giriş", content=f"""
+    <div style="height:100vh;display:flex;align-items:center;justify-content:center;background:#3d4351;">
+      <div style="background:#fff;width:360px;padding:26px;border:1px solid #94a3b8;">
+        <h3 style="margin:0 0 14px;">Opak ERP V.3 | ASVERA Giriş</h3>
         {err}
         <form method="post">
-          <div class="field" style="margin-bottom:11px;"><label>Şirket</label><select name="sirket">{s_opt}</select></div>
-          <div class="field" style="margin-bottom:11px;"><label>Şube</label><select name="sube">{sb_opt}</select></div>
-          <div class="field" style="margin-bottom:11px;"><label>Mali Dönem</label><select name="donem">{d_opt}</select></div>
-          <div class="field" style="margin-bottom:11px;"><label>Kullanıcı Adı</label><input name="kullanici" placeholder="admin veya bayi1" required></div>
-          <div class="field" style="margin-bottom:16px;"><label>Şifre</label><input type="password" name="sifre" required></div>
-          <button type="submit" class="btn btn-primary" style="width:100%;justify-content:center;padding:11px;">Sisteme Giriş Yap</button>
+          <div class="fld" style="margin-bottom:8px;"><label>Şirket</label><select name="sirket">{''.join(f"<option value='{x['ad']}'>{x['ad']}</option>" for x in sirketler)}</select></div>
+          <div class="fld" style="margin-bottom:8px;"><label>Şube</label><select name="sube">{''.join(f"<option value='{x['ad']}'>{x['ad']}</option>" for x in subeler)}</select></div>
+          <div class="fld" style="margin-bottom:8px;"><label>Dönem</label><select name="donem"><option value="2025">2025</option><option value="2026" selected>2026</option><option value="2027">2027</option></select></div>
+          <div class="fld" style="margin-bottom:8px;"><label>Kullanıcı</label><input name="kullanici" value="ASVERA" required></div>
+          <div class="fld" style="margin-bottom:14px;"><label>Şifre</label><input type="password" name="sifre" required></div>
+          <button type="submit" class="btn btn-dark" style="width:100%;justify-content:center;">Giriş Yap</button>
         </form>
       </div>
     </div>
@@ -581,317 +567,491 @@ def cikis():
 @app.route("/")
 @login_required
 def index():
-    if session.get("rol") != "admin":
-        return redirect("/bayi")
-    conn = get_db()
-    c = conn.cursor()
-    c.execute("SELECT COALESCE(SUM(toplam),0) FROM faturalar WHERE tip='satis'")
-    satis = float(c.fetchone()[0])
-    c.execute("SELECT COALESCE(SUM(toplam),0) FROM faturalar WHERE tip='alis'")
-    alis = float(c.fetchone()[0])
-    c.execute("SELECT COALESCE(SUM(bakiye),0) FROM kasa")
-    kasa_top = float(c.fetchone()[0])
-    c.execute("SELECT COALESCE(SUM(bakiye),0) FROM banka")
-    banka_top = float(c.fetchone()[0])
-    c.execute("SELECT COUNT(*) FROM urunler WHERE stok <= kritik_stok")
-    kritik_say = c.fetchone()[0]
-    c.execute("SELECT COUNT(*) FROM is_emirleri WHERE durum != 'Tamamlandı'")
-    acik_uretim = c.fetchone()[0]
-    c.execute("SELECT COALESCE(SUM(tutar),0) FROM cek_senet WHERE durum='Portföyde'")
-    portfoy_cek = float(c.fetchone()[0])
-
-    c.execute("""
-        SELECT SUBSTRING(tarih FROM 1 FOR 7) as ay,
-               COALESCE(SUM(CASE WHEN tip='satis' THEN toplam ELSE 0 END),0) as satis,
-               COALESCE(SUM(CASE WHEN tip='alis' THEN toplam ELSE 0 END),0) as alis
-        FROM faturalar WHERE LENGTH(tarih) >= 7
-        GROUP BY ay ORDER BY ay DESC LIMIT 6
-    """)
-    trend = list(reversed(c.fetchall()))
-    c.close()
-    conn.close()
-
-    aylar = [r["ay"] for r in trend]
-    satis_serisi = [float(r["satis"]) for r in trend]
-    alis_serisi = [float(r["alis"]) for r in trend]
-
+    d = aktif_donem()
+    row1 = tile("/cariler", "Cari Durumu", "#ff0000", "#000000") + tile("/finans/raporlar", "Borç Alacak", "#ff8080", "#000000") + tile("/finans/raporlar", "Hizmet Analiz Raporu", "#404040", "#ffffff") + '<div style="width:362px;"></div>' + tile("/pazaryeri", "Pazaryeri Sipariş", "#00ffff", "#000000")
+    row2 = tile("/depolar", "Stok Durumu", "#ffff00", "#000000") + tile("/stok", "Stok Kartı Tanım", "#ffffdf", "#000000") + tile("/donem-devri", f"Dönem Devri ({d})", "#fde68a", "#000000")
+    row3 = tile("/fatura/yeni?tip=satis", "Satış Fatura", "#00ff00", "#000000") + tile("/fatura/yeni?tip=alis", "Alış Fatura", "#80ff80", "#000000") + tile("/faturalar", "Fatura Rapor", "#404040", "#ffffff")
+    row4 = tile("/kasa", "Banka Borç Alacak Raporu", "#000000", "#ffffff") + tile("/dekont", "EFT / Havale İşlemleri", "#666666", "#ffffff") + tile("/cek-senet", "▶ Kredi ve Çek - Senet Öde", "#4d4d4d", "#ffffff") + tile("/cek-senet", "Banka Çek Senet Raporu", "#808080", "#ffffff")
+    row5 = tile("/cek-senet", "Çek Kayıt", "#0000ff", "#000000") + tile("/cek-senet", "Senet Kayıt", "#004080", "#ffffff") + tile("/cek-senet", "Çek Cari Ciro Kayıt", "#6666ff", "#000000") + tile("/cek-senet", "Senet Cari Ciro Kayıt", "#4d4d66", "#ffffff") + tile("/cek-senet", "Çek Listesi", "#9999ff", "#000000") + tile("/cek-senet", "Senet Listesi", "#b3b3ff", "#000000")
+    row6 = tile("/kasa", "Kasa", "#ff0080", "#000000") + tile("/kasa", "Kasa Son Durum Rapor", "#ff80c0", "#000000")
+    row7 = tile("/uretim", "Üretim Yönetim", "#808000", "#000000") + tile("/uretim", "Üretim Sonu Veri Girişi", "#b3d919", "#000000")
+    row8 = tile("/e-islemler", "Gidecek E-Faturalar", "#008080", "#ffffff") + tile("/e-islemler", "Gidecek E-Arşiv Faturalar", "#00b3b3", "#000000") + tile("/e-islemler", "Gelen Alış Faturaları", "#009999", "#000000") + tile("/e-islemler", "Mükellef Listesi Al", "#00cccc", "#000000") + tile("/finans/raporlar", "İnteraktif Raporlar", "#404040", "#ffffff")
     return page(f"""
-    <div class="page-head">
-      <div><h1>Yönetici Kokpiti</h1><p>ASVERA genel finans, stok, üretim ve çek/senet özeti</p></div>
-      <div style="display:flex;gap:8px;">
-        <a href="/fatura/yeni" class="btn btn-primary"><i class="fas fa-plus"></i> Yeni Fatura</a>
-        <a href="/uretim" class="btn btn-ghost"><i class="fas fa-industry"></i> İş Emri Aç</a>
-      </div>
-    </div>
-
-    <div class="kpi-grid">
-      <div class="kpi"><div><span>Toplam Satış Cirosu</span><strong>{satis:,.2f} ₺</strong></div><div class="kpi-icon" style="background:#dbeafe;color:#1d4ed8;"><i class="fas fa-chart-line"></i></div></div>
-      <div class="kpi"><div><span>Kasa + Banka Likidite</span><strong>{kasa_top + banka_top:,.2f} ₺</strong></div><div class="kpi-icon" style="background:#dcfce7;color:#15803d;"><i class="fas fa-wallet"></i></div></div>
-      <div class="kpi"><div><span>Portföydeki Çek/Senet</span><strong>{portfoy_cek:,.2f} ₺</strong></div><div class="kpi-icon" style="background:#fef3c7;color:#b45309;"><i class="fas fa-money-check"></i></div></div>
-      <div class="kpi"><div><span>Kritik Stok / Açık Üretim</span><strong>{kritik_say} Ürün / {acik_uretim} Emir</strong></div><div class="kpi-icon" style="background:#fee2e2;color:#b91c1c;"><i class="fas fa-triangle-exclamation fas fa-exclamation-triangle"></i></div></div>
-    </div>
-
-    <div class="grid-2">
-      <div class="card">
-        <div class="card-head"><h3>Aylık Satış vs Alış Karşılaştırması</h3></div>
-        <canvas id="c1" height="140"></canvas>
-      </div>
-      <div class="card">
-        <div class="card-head"><h3>Modül Hızlı Erişim</h3></div>
-        <div class="form-grid">
-          <a href="/stok" class="btn btn-ghost" style="justify-content:center;padding:16px;"><i class="fas fa-boxes"></i> Stok Kartları</a>
-          <a href="/depolar" class="btn btn-ghost" style="justify-content:center;padding:16px;"><i class="fas fa-warehouse"></i> Depo Transfer</a>
-          <a href="/uretim" class="btn btn-ghost" style="justify-content:center;padding:16px;"><i class="fas fa-cogs"></i> Üretim & Reçete</a>
-          <a href="/cek-senet" class="btn btn-ghost" style="justify-content:center;padding:16px;"><i class="fas fa-money-check"></i> Çek / Senet</a>
-          <a href="/muhasebe" class="btn btn-ghost" style="justify-content:center;padding:16px;"><i class="fas fa-balance-scale"></i> Mizan & Yevmiye</a>
-          <a href="/personel" class="btn btn-ghost" style="justify-content:center;padding:16px;"><i class="fas fa-users"></i> Personel & Bordro</a>
-        </div>
-      </div>
-    </div>
-    <script>
-    new Chart(document.getElementById('c1'), {{
-      type: 'bar',
-      data: {{
-        labels: {json.dumps(aylar)},
-        datasets: [
-          {{ label: 'Satış (₺)', data: {json.dumps(satis_serisi)}, backgroundColor: '#2563eb', borderRadius: 5 }},
-          {{ label: 'Alış (₺)', data: {json.dumps(alis_serisi)}, backgroundColor: '#94a3b8', borderRadius: 5 }}
-        ]
-      }},
-      options: {{ responsive: true }}
-    }});
-    </script>
-    """)
+    <div class="metro-row">{row1}</div><div class="metro-row">{row2}</div><div class="metro-row">{row3}</div>
+    <div class="metro-row">{row4}</div><div class="metro-row">{row5}</div><div class="metro-row">{row6}</div>
+    <div class="metro-row">{row7}</div><div class="metro-row">{row8}</div>
+    """, tab="Hızlı Menü")
 
 
 @app.route("/stok", methods=["GET", "POST"])
 @login_required
 def stok():
-    conn = get_db()
-    c = conn.cursor()
+    d = aktif_donem()
+    conn = get_db(); c = conn.cursor()
     if request.method == "POST":
-        c.execute(
-            """INSERT INTO urunler (kod, ad, kategori, birim, gtip, alis_fiyat, satis_fiyat, kritik_stok, stok)
-               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (kod) DO NOTHING""",
-            (
-                request.form["kod"].strip(),
-                request.form["ad"].strip(),
-                request.form.get("kategori", "Merdiven"),
-                request.form.get("birim", "Adet"),
-                request.form.get("gtip", ""),
-                float(request.form.get("alis_fiyat", 0) or 0),
-                float(request.form.get("satis_fiyat", 0) or 0),
-                float(request.form.get("kritik_stok", 10) or 10),
-                float(request.form.get("stok", 0) or 0),
-            ),
-        )
+        c.execute("""
+            INSERT INTO urunler (donem, kod, ad, kategori, birim, gtip, alis_fiyat, satis_fiyat, kritik_stok, stok)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+            ON CONFLICT (donem, kod) DO UPDATE SET ad=EXCLUDED.ad, stok=EXCLUDED.stok
+        """, (d, request.form["kod"].strip(), request.form["ad"].strip(), request.form.get("kategori", "Merdiven"), request.form.get("birim", "Adet"), request.form.get("gtip", ""), float(request.form.get("alis_fiyat", 0) or 0), float(request.form.get("satis_fiyat", 0) or 0), float(request.form.get("kritik_stok", 10) or 10), float(request.form.get("stok", 0) or 0)))
         conn.commit()
-    c.execute("SELECT * FROM urunler ORDER BY id DESC")
-    urunler = c.fetchall()
-    c.close()
-    conn.close()
-
-    rows = ""
-    for u in urunler:
-        durum = "<span class='badge b-red'>Kritik</span>" if float(u["stok"]) <= float(u["kritik_stok"]) else "<span class='badge b-green'>Normal</span>"
-        rows += f"<tr><td><strong>{u['kod']}</strong></td><td>{u['ad']}</td><td>{u['kategori']}</td><td>{u['gtip'] or '-'}</td><td>{float(u['alis_fiyat']):,.2f} ₺</td><td>{float(u['satis_fiyat']):,.2f} ₺</td><td><strong>{float(u['stok']):,.0f} {u['birim']}</strong></td><td>{durum}</td></tr>"
-
+    c.execute("SELECT * FROM urunler WHERE donem=%s ORDER BY id DESC", (d,))
+    liste = c.fetchall()
+    c.close(); conn.close()
+    rows = "".join(f"<tr><td>{u['donem']}</td><td><strong>{u['kod']}</strong></td><td>{u['ad']}</td><td>{u['kategori']}</td><td>{float(u['alis_fiyat']):,.2f} ₺</td><td>{float(u['satis_fiyat']):,.2f} ₺</td><td><strong>{float(u['stok']):,.0f}</strong></td></tr>" for u in liste)
     return page(f"""
-    <div class="page-head"><div><h1>Stok Kartları</h1><p>Mamul, yarı mamul ve hammadde tanımları</p></div></div>
-    <div class="card">
-      <div class="card-head"><h3>Yeni Stok Kartı Tanımla</h3></div>
-      <form method="post">
-        <div class="form-grid">
-          <div class="field"><label>Stok Kodu</label><input name="kod" placeholder="ASV-MRD-04" required></div>
-          <div class="field"><label>Ürün Adı</label><input name="ad" placeholder="4 Basamaklı Alüminyum Merdiven" required></div>
-          <div class="field"><label>Kategori</label><select name="kategori"><option>Merdiven</option><option>Kurutmalık</option><option>Ütü Masası</option><option>Kamp & Bahçe</option><option>Hammadde</option></select></div>
-          <div class="field"><label>GTİP Kodu</label><input name="gtip" placeholder="7616.99.90"></div>
-          <div class="field"><label>Alış Maliyeti (₺)</label><input type="number" step="0.01" name="alis_fiyat" value="0"></div>
-          <div class="field"><label>Satış Fiyatı (₺)</label><input type="number" step="0.01" name="satis_fiyat" value="0"></div>
-          <div class="field"><label>Kritik Stok</label><input type="number" step="1" name="kritik_stok" value="10"></div>
-          <div class="field"><label>Açılış Miktarı</label><input type="number" step="1" name="stok" value="0"></div>
-        </div>
-        <button type="submit" class="btn btn-primary" style="margin-top:12px;"><i class="fas fa-save"></i> Stok Kartını Kaydet</button>
+    <div class="win-panel"><div class="win-header"><h2>Stok Kartı Tanım (Dönem: {d})</h2></div>
+      <form method="post" class="form-row">
+        <div class="fld"><label>Stok Kodu</label><input name="kod" required></div>
+        <div class="fld"><label>Stok Adı</label><input name="ad" required></div>
+        <div class="fld"><label>Kategori</label><select name="kategori"><option>Merdiven</option><option>Kurutmalık</option><option>Ütü Masası</option><option>Kamp Ürünleri</option></select></div>
+        <div class="fld"><label>Alış</label><input type="number" step="0.01" name="alis_fiyat" value="0"></div>
+        <div class="fld"><label>Satış</label><input type="number" step="0.01" name="satis_fiyat" value="0"></div>
+        <div class="fld"><label>Stok</label><input type="number" step="1" name="stok" value="0"></div>
+        <div class="fld" style="display:flex;align-items:flex-end;"><button class="btn btn-blue">Kaydet</button></div>
       </form>
     </div>
-    <div class="card"><div class="table-wrap"><table><tr><th>Kod</th><th>Ürün Adı</th><th>Kategori</th><th>GTİP</th><th>Alış</th><th>Satış</th><th>Mevcut Stok</th><th>Durum</th></tr>{rows or '<tr><td colspan="8">Kayıtlı stok kartı bulunmuyor.</td></tr>'}</table></div></div>
-    """)
+    <div class="win-panel"><table><tr><th>Dönem</th><th>Kod</th><th>Stok Adı</th><th>Kategori</th><th>Alış</th><th>Satış</th><th>Bakiye</th></tr>{rows}</table></div>
+    """, tab="Stok Kartı Tanım")
 
 
 @app.route("/depolar", methods=["GET", "POST"])
 @login_required
 def depolar():
-    conn = get_db()
-    c = conn.cursor()
+    d = aktif_donem()
+    conn = get_db(); c = conn.cursor()
     if request.method == "POST":
-        if request.form.get("form_tip") == "yeni_depo":
-            c.execute("INSERT INTO depolar (kod, ad, yetkili) VALUES (%s,%s,%s) ON CONFLICT (kod) DO NOTHING",
-                      (request.form["kod"], request.form["ad"], request.form.get("yetkili", "")))
-        elif request.form.get("form_tip") == "transfer":
-            u_id = int(request.form["urun_id"])
-            miktar = float(request.form["miktar"])
-            c.execute("INSERT INTO stok_hareketleri (urun_id, depo_id, tarih, tip, belge_no, cikis) VALUES (%s,%s,%s,'depo_transfer','TRF',%s)",
-                      (u_id, int(request.form["kaynak_depo"]), date.today().isoformat(), miktar))
-            c.execute("INSERT INTO stok_hareketleri (urun_id, depo_id, tarih, tip, belge_no, giris) VALUES (%s,%s,%s,'depo_transfer','TRF',%s)",
-                      (u_id, int(request.form["hedef_depo"]), date.today().isoformat(), miktar))
+        c.execute("INSERT INTO depolar (kod, ad, yetkili) VALUES (%s,%s,%s) ON CONFLICT (kod) DO NOTHING", (request.form["kod"], request.form["ad"], request.form.get("yetkili", "")))
         conn.commit()
-
-    c.execute("SELECT * FROM depolar ORDER BY id")
-    depo_list = c.fetchall()
-    c.execute("SELECT id, kod, ad FROM urunler ORDER BY ad")
-    urun_list = c.fetchall()
-    c.execute("""
-        SELECT sh.*, u.ad as urun_ad, d.ad as depo_ad
-        FROM stok_hareketleri sh
-        LEFT JOIN urunler u ON u.id = sh.urun_id
-        LEFT JOIN depolar d ON d.id = sh.depo_id
-        ORDER BY sh.id DESC LIMIT 25
-    """)
-    hareketler = c.fetchall()
-    c.close()
-    conn.close()
-
-    d_opts = "".join(f"<option value='{d['id']}'>{d['kod']} - {d['ad']}</option>" for d in depo_list)
-    u_opts = "".join(f"<option value='{u['id']}'>{u['kod']} - {u['ad']}</option>" for u in urun_list)
-    d_rows = "".join(f"<tr><td><strong>{d['kod']}</strong></td><td>{d['ad']}</td><td>{d['yetkili'] or '-'}</td></tr>" for d in depo_list)
-    h_rows = "".join(f"<tr><td>{h['tarih']}</td><td>{h['depo_ad'] or 'Merkez'}</td><td>{h['urun_ad'] or '-'}</td><td><span class='badge b-blue'>{h['tip']}</span></td><td>{float(h['giris']):,.0f}</td><td>{float(h['cikis']):,.0f}</td></tr>" for h in hareketler)
-
+    c.execute("SELECT * FROM depolar ORDER BY id"); deps = c.fetchall()
+    c.execute("SELECT * FROM urunler WHERE donem=%s ORDER BY kod", (d,)); stoklar = c.fetchall()
+    c.close(); conn.close()
+    d_rows = "".join(f"<tr><td>{x['kod']}</td><td>{x['ad']}</td><td>{x['yetkili'] or '-'}</td></tr>" for x in deps)
+    s_rows = "".join(f"<tr><td>{s['donem']}</td><td>{s['kod']}</td><td>{s['ad']}</td><td>{float(s['stok']):,.0f}</td></tr>" for s in stoklar)
     return page(f"""
-    <div class="page-head"><div><h1>Çoklu Depo & Stok Hareketleri</h1><p>Opak çoklu depo yapısı ve depolar arası sevk fişleri</p></div></div>
-    <div class="grid-2">
-      <div class="card">
-        <div class="card-head"><h3>Yeni Depo Tanımla</h3></div>
-        <form method="post">
-          <input type="hidden" name="form_tip" value="yeni_depo">
-          <div class="form-grid">
-            <div class="field"><label>Depo Kodu</label><input name="kod" placeholder="D-03" required></div>
-            <div class="field"><label>Depo Adı</label><input name="ad" placeholder="Sevkiyat Deposu" required></div>
-            <div class="field"><label>Yetkili</label><input name="yetkili" placeholder="Ad Soyad"></div>
-          </div>
-          <button type="submit" class="btn btn-primary" style="margin-top:12px;">Depo Ekle</button>
-        </form>
-      </div>
-      <div class="card">
-        <div class="card-head"><h3>Depolar Arası Transfer Fişi</h3></div>
-        <form method="post">
-          <input type="hidden" name="form_tip" value="transfer">
-          <div class="form-grid">
-            <div class="field"><label>Ürün</label><select name="urun_id">{u_opts}</select></div>
-            <div class="field"><label>Kaynak Depo</label><select name="kaynak_depo">{d_opts}</select></div>
-            <div class="field"><label>Hedef Depo</label><select name="hedef_depo">{d_opts}</select></div>
-            <div class="field"><label>Miktar</label><input type="number" step="1" name="miktar" value="1" required></div>
-          </div>
-          <button type="submit" class="btn btn-success" style="margin-top:12px;">Transferi İşle</button>
-        </form>
-      </div>
+    <div class="win-panel"><div class="win-header"><h2>Stok Durumu & Depolar (Dönem: {d})</h2></div>
+      <form method="post" class="form-row">
+        <div class="fld"><label>Depo Kodu</label><input name="kod" required></div>
+        <div class="fld"><label>Depo Adı</label><input name="ad" required></div>
+        <div class="fld"><label>Yetkili</label><input name="yetkili"></div>
+        <div class="fld" style="display:flex;align-items:flex-end;"><button class="btn btn-blue">Depo Ekle</button></div>
+      </form>
     </div>
-    <div class="card"><div class="card-head"><h3>Tanımlı Depolar</h3></div><div class="table-wrap"><table><tr><th>Kod</th><th>Depo Adı</th><th>Yetkili</th></tr>{d_rows}</table></div></div>
-    <div class="card"><div class="card-head"><h3>Son Stok Hareketleri</h3></div><div class="table-wrap"><table><tr><th>Tarih</th><th>Depo</th><th>Ürün</th><th>İşlem</th><th>Giriş</th><th>Çıkış</th></tr>{h_rows}</table></div></div>
-    """)
-
-
-@app.route("/uretim", methods=["GET", "POST"])
-@login_required
-def uretim():
-    conn = get_db()
-    c = conn.cursor()
-    if request.method == "POST":
-        ftip = request.form.get("form_tip")
-        if ftip == "recete":
-            c.execute("INSERT INTO uretim_receteleri (mamul_id, hammadde_id, miktar) VALUES (%s,%s,%s)",
-                      (int(request.form["mamul_id"]), int(request.form["hammadde_id"]), float(request.form["miktar"])))
-        elif ftip == "is_emri":
-            mamul_id = int(request.form["mamul_id"])
-            miktar = float(request.form["miktar"])
-            emri_no = f"IE-{int(datetime.now().timestamp())}"
-            c.execute("INSERT INTO is_emirleri (emri_no, tarih, mamul_id, miktar, durum) VALUES (%s,%s,%s,%s,'Tamamlandı')",
-                      (emri_no, date.today().isoformat(), mamul_id, miktar))
-            c.execute("UPDATE urunler SET stok = stok + %s WHERE id = %s", (miktar, mamul_id))
-            c.execute("SELECT hammadde_id, miktar FROM uretim_receteleri WHERE mamul_id = %s", (mamul_id,))
-            for r in c.fetchall():
-                sarf = float(r["miktar"]) * miktar
-                c.execute("UPDATE urunler SET stok = stok - %s WHERE id = %s", (sarf, r["hammadde_id"]))
-        conn.commit()
-
-    c.execute("SELECT id, kod, ad FROM urunler ORDER BY ad")
-    urunler = c.fetchall()
-    c.execute("""
-        SELECT r.id, m.ad as mamul, h.ad as hammadde, r.miktar
-        FROM uretim_receteleri r
-        JOIN urunler m ON m.id = r.mamul_id
-        JOIN urunler h ON h.id = r.hammadde_id
-    """)
-    receteler = c.fetchall()
-    c.execute("""
-        SELECT ie.*, u.ad as mamul
-        FROM is_emirleri ie
-        JOIN urunler u ON u.id = ie.mamul_id
-        ORDER BY ie.id DESC
-    """)
-    emirler = c.fetchall()
-    c.close()
-    conn.close()
-
-    u_opts = "".join(f"<option value='{u['id']}'>{u['kod']} - {u['ad']}</option>" for u in urunler)
-    r_rows = "".join(f"<tr><td>{r['mamul']}</td><td>{r['hammadde']}</td><td>{float(r['miktar']):,.2f}</td></tr>" for r in receteler)
-    e_rows = "".join(f"<tr><td><strong>{e['emri_no']}</strong></td><td>{e['tarih']}</td><td>{e['mamul']}</td><td>{float(e['miktar']):,.0f}</td><td><span class='badge b-green'>{e['durum']}</span></td></tr>" for e in emirler)
-
-    return page(f"""
-    <div class="page-head"><div><h1>Üretim Yönetimi (Reçete & İş Emri)</h1><p>Opak MRP modülü: Ürün ağacı (BOM) ve otomatik hammadde sarfiyatı</p></div></div>
-    <div class="grid-2">
-      <div class="card">
-        <div class="card-head"><h3>Ürün Reçetesi (BOM) Tanımla</h3></div>
-        <form method="post">
-          <input type="hidden" name="form_tip" value="recete">
-          <div class="form-grid">
-            <div class="field"><label>Mamul Ürün</label><select name="mamul_id">{u_opts}</select></div>
-            <div class="field"><label>Kullanılan Hammadde</label><select name="hammadde_id">{u_opts}</select></div>
-            <div class="field"><label>1 Adet İçin Miktar</label><input type="number" step="0.01" name="miktar" value="1" required></div>
-          </div>
-          <button type="submit" class="btn btn-primary" style="margin-top:12px;">Reçete Satırı Ekle</button>
-        </form>
-      </div>
-      <div class="card">
-        <div class="card-head"><h3>Üretim İş Emri Başlat & Tamamla</h3></div>
-        <form method="post">
-          <input type="hidden" name="form_tip" value="is_emri">
-          <div class="form-grid">
-            <div class="field"><label>Üretilecek Mamul</label><select name="mamul_id">{u_opts}</select></div>
-            <div class="field"><label>Üretim Miktarı</label><input type="number" step="1" name="miktar" value="10" required></div>
-          </div>
-          <button type="submit" class="btn btn-success" style="margin-top:12px;">Üretimi Tamamla (Stokları Güncelle)</button>
-        </form>
-      </div>
-    </div>
-    <div class="grid-2">
-      <div class="card"><div class="card-head"><h3>Tanımlı Reçeteler</h3></div><div class="table-wrap"><table><tr><th>Mamul</th><th>Hammadde</th><th>Birim Sarfiyat</th></tr>{r_rows or '<tr><td colspan="3">Reçete yok.</td></tr>'}</table></div></div>
-      <div class="card"><div class="card-head"><h3>Tamamlanan İş Emirleri</h3></div><div class="table-wrap"><table><tr><th>İş Emri No</th><th>Tarih</th><th>Mamul</th><th>Miktar</th><th>Durum</th></tr>{e_rows or '<tr><td colspan="5">İş emri yok.</td></tr>'}</table></div></div>
-    </div>
-    """)
+    <div class="win-panel"><table><tr><th>Kod</th><th>Depo</th><th>Yetkili</th></tr>{d_rows}</table></div>
+    <div class="win-panel"><table><tr><th>Dönem</th><th>Stok Kodu</th><th>Stok Adı</th><th>Miktar</th></tr>{s_rows}</table></div>
+    """, tab="Stok Durumu")
 
 
 @app.route("/cariler", methods=["GET", "POST"])
 @login_required
 def cariler():
-    conn = get_db()
-    c = conn.cursor()
+    d = aktif_donem()
+    conn = get_db(); c = conn.cursor()
     if request.method == "POST":
-        c.execute(
-            "INSERT INTO cariler (kod, ad, tip, vergi_no, risk_limiti, iskonto_orani, telefon) VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (kod) DO NOTHING",
-            (
-                request.form["kod"].strip(),
-                request.form["ad"].strip(),
-                request.form["tip"],
-                request.form.get("vergi_no", ""),
-                float(request.form.get("risk_limiti", 0) or 0),
-                float(request.form.get("iskonto_orani", 0) or 0),
-                request.form.get("telefon", ""),
-            ),
-        )
+        c.execute("INSERT INTO cariler (donem, kod, ad, tip, vergi_no, risk_limiti, iskonto_orani, telefon) VALUES (%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (donem, kod) DO NOTHING",
+                  (d, request.form["kod"], request.form["ad"], request.form["tip"], request.form.get("vergi_no", ""), float(request.form.get("risk_limiti", 0) or 0), float(request.form.get("iskonto_orani", 0) or 0), request.form.get("telefon", "")))
         conn.commit()
-    c.execute("SELECT * FROM cariler ORDER BY id DESC")
+    c.execute("SELECT * FROM cariler WHERE donem=%s ORDER BY id DESC", (d,))
     liste = c.fetchall()
-    c.close()
-    conn.close()
-    rows = "".join(
-        f"<tr><td><strong>{x['kod']}</strong></td><td>{x['ad']}</td><td><span class='badge {'b-blue' if x['tip']=='musteri' else 'b-amber'}'>{x['tip'].upper()}</span></td><td>{x['vergi_no'] or '-'}</td><td>%{float(x['iskonto_orani']):.0f
+    c.close(); conn.close()
+    rows = "".join(f"<tr><td>{x['donem']}</td><td><strong>{x['kod']}</strong></td><td>{x['ad']}</td><td>{x['tip']}</td><td>%{float(x['iskonto_orani']):.0f}</td><td>{float(x['risk_limiti']):,.2f} ₺</td></tr>" for x in liste)
+    return page(f"""
+    <div class="win-panel"><div class="win-header"><h2>Cari Durumu (Dönem: {d})</h2></div>
+      <form method="post" class="form-row">
+        <div class="fld"><label>Cari Kodu</label><input name="kod" required></div>
+        <div class="fld"><label>Ünvan</label><input name="ad" required></div>
+        <div class="fld"><label>Tip</label><select name="tip"><option value="musteri">Alıcı / Bayi</option><option value="tedarikci">Satıcı / Tedarikçi</option></select></div>
+        <div class="fld"><label>İskonto (%)</label><input type="number" name="iskonto_orani" value="0"></div>
+        <div class="fld"><label>Risk Limiti</label><input type="number" name="risk_limiti" value="100000"></div>
+        <div class="fld" style="display:flex;align-items:flex-end;"><button class="btn btn-blue">Cari Kaydet</button></div>
+      </form>
+    </div>
+    <div class="win-panel"><table><tr><th>Dönem</th><th>Kod</th><th>Ünvan</th><th>Tip</th><th>İskonto</th><th>Risk Limiti</th></tr>{rows}</table></div>
+    """, tab="Cari Durumu")
+
+
+@app.route("/fatura/yeni", methods=["GET", "POST"])
+@login_required
+def yeni_fatura():
+    d = aktif_donem()
+    default_tip = request.args.get("tip", "satis")
+    conn = get_db(); c = conn.cursor()
+    if request.method == "POST":
+        cari_id = int(request.form["cari_id"])
+        urun_id = int(request.form["urun_id"])
+        miktar = float(request.form["miktar"])
+        birim_fiyat = float(request.form["birim_fiyat"])
+        kdv = float(request.form.get("kdv_orani", 20))
+        tip = request.form["tip"]
+        tarih = request.form["tarih"]
+        toplam = miktar * birim_fiyat * (1 + kdv / 100.0)
+        no = request.form.get("no") or f"{d}-{int(datetime.now().timestamp())}"
+        c.execute("INSERT INTO faturalar (donem, no, tarih, vade_tarihi, cari_id, tip, belge_turu, toplam) VALUES (%s,%s,%s,%s,%s,%s,'E-Fatura',%s) RETURNING id",
+                  (d, no, tarih, tarih, cari_id, tip, toplam))
+        fid = c.fetchone()["id"]
+        c.execute("INSERT INTO fatura_kalemleri (fatura_id, urun_id, miktar, birim_fiyat, kdv_orani) VALUES (%s,%s,%s,%s,%s)",
+                  (fid, urun_id, miktar, birim_fiyat, kdv))
+        if tip == "satis":
+            c.execute("UPDATE urunler SET stok = stok - %s WHERE id = %s AND donem = %s", (miktar, urun_id, d))
+        else:
+            c.execute("UPDATE urunler SET stok = stok + %s WHERE id = %s AND donem = %s", (miktar, urun_id, d))
+        conn.commit()
+        c.close(); conn.close()
+        return redirect("/faturalar")
+    c.execute("SELECT id, kod, ad FROM cariler WHERE donem=%s ORDER BY ad", (d,)); cariler = c.fetchall()
+    c.execute("SELECT id, kod, ad FROM urunler WHERE donem=%s ORDER BY ad", (d,)); urunler = c.fetchall()
+    c.close(); conn.close()
+    return page(f"""
+    <div class="win-panel"><div class="win-header"><h2>Fatura Girişi (Dönem: {d})</h2></div>
+      <form method="post" class="form-row">
+        <div class="fld"><label>Yön</label><select name="tip"><option value="satis" {'selected' if default_tip=='satis' else ''}>Satış</option><option value="alis" {'selected' if default_tip=='alis' else ''}>Alış</option></select></div>
+        <div class="fld"><label>Tarih</label><input type="date" name="tarih" value="{date.today().isoformat()}" required></div>
+        <div class="fld"><label>Belge No</label><input name="no" placeholder="Otomatik"></div>
+        <div class="fld"><label>Cari</label><select name="cari_id">{''.join(f"<option value='{x['id']}'>{x['kod']} - {x['ad']}</option>" for x in cariler)}</select></div>
+        <div class="fld"><label>Stok</label><select name="urun_id">{''.join(f"<option value='{x['id']}'>{x['kod']} - {x['ad']}</option>" for x in urunler)}</select></div>
+        <div class="fld"><label>Miktar</label><input type="number" step="0.01" name="miktar" value="1" required></div>
+        <div class="fld"><label>Birim Fiyat</label><input type="number" step="0.01" name="birim_fiyat" required></div>
+        <div class="fld"><label>KDV (%)</label><input type="number" name="kdv_orani" value="20"></div>
+        <div class="fld" style="display:flex;align-items:flex-end;"><button type="submit" class="btn btn-green">Faturayı Kaydet</button></div>
+      </form>
+    </div>
+    """, tab="Fatura Girişi")
+
+
+@app.route("/faturalar")
+@login_required
+def faturalar():
+    d = aktif_donem()
+    conn = get_db(); c = conn.cursor()
+    c.execute("SELECT f.*, c.ad as cari_ad FROM faturalar f LEFT JOIN cariler c ON c.id=f.cari_id WHERE f.donem=%s ORDER BY f.id DESC", (d,))
+    liste = c.fetchall()
+    c.close(); conn.close()
+    rows = "".join(f"<tr><td>{f['donem']}</td><td><strong>{f['no']}</strong></td><td>{f['tip'].upper()}</td><td>{f['tarih']}</td><td>{f['cari_ad'] or '-'}</td><td><strong>{float(f['toplam']):,.2f} ₺</strong></td></tr>" for f in liste)
+    return page(f"""<div class="win-panel"><div class="win-header"><h2>Fatura Rapor (Dönem: {d})</h2><a href="/fatura/yeni" class="btn btn-blue">+ Yeni Fatura</a></div><table><tr><th>Dönem</th><th>No</th><th>Yön</th><th>Tarih</th><th>Cari</th><th>Toplam</th></tr>{rows}</table></div>""", tab="Fatura Rapor")
+
+
+@app.route("/kasa", methods=["GET", "POST"])
+@login_required
+def kasa():
+    d = aktif_donem()
+    conn = get_db(); c = conn.cursor()
+    if request.method == "POST":
+        if request.form["htip"] == "kasa":
+            c.execute("INSERT INTO kasa (donem, ad, bakiye) VALUES (%s,%s,%s) ON CONFLICT (donem, ad) DO UPDATE SET bakiye=EXCLUDED.bakiye", (d, request.form["ad"], float(request.form.get("bakiye", 0) or 0)))
+        else:
+            c.execute("INSERT INTO banka (donem, ad, iban, bakiye) VALUES (%s,%s,%s,%s) ON CONFLICT (donem, ad) DO UPDATE SET bakiye=EXCLUDED.bakiye", (d, request.form["ad"], request.form.get("iban", ""), float(request.form.get("bakiye", 0) or 0)))
+        conn.commit()
+    c.execute("SELECT * FROM kasa WHERE donem=%s", (d,)); ks = c.fetchall()
+    c.execute("SELECT * FROM banka WHERE donem=%s", (d,)); bn = c.fetchall()
+    c.close(); conn.close()
+    rows = "".join(f"<tr><td>{x['donem']}</td><td>KASA</td><td>{x['ad']}</td><td>-</td><td><strong>{float(x['bakiye']):,.2f} ₺</strong></td></tr>" for x in ks)
+    rows += "".join(f"<tr><td>{x['donem']}</td><td>BANKA</td><td>{x['ad']}</td><td>{x['iban'] or '-'}</td><td><strong>{float(x['bakiye']):,.2f} ₺</strong></td></tr>" for x in bn)
+    return page(f"""
+    <div class="win-panel"><div class="win-header"><h2>Kasa & Banka (Dönem: {d})</h2></div>
+      <form method="post" class="form-row">
+        <div class="fld"><label>Tür</label><select name="htip"><option value="kasa">Kasa</option><option value="banka">Banka</option></select></div>
+        <div class="fld"><label>Hesap</label><input name="ad" required></div>
+        <div class="fld"><label>IBAN</label><input name="iban"></div>
+        <div class="fld"><label>Bakiye</label><input type="number" step="0.01" name="bakiye" value="0"></div>
+        <div class="fld" style="display:flex;align-items:flex-end;"><button class="btn btn-blue">Kaydet</button></div>
+      </form>
+    </div>
+    <div class="win-panel"><table><tr><th>Dönem</th><th>Tür</th><th>Hesap</th><th>IBAN</th><th>Bakiye</th></tr>{rows}</table></div>
+    """, tab="Kasa")
+
+
+@app.route("/dekont", methods=["GET", "POST"])
+@login_required
+def dekont():
+    d = aktif_donem()
+    conn = get_db(); c = conn.cursor()
+    if request.method == "POST":
+        c.execute("INSERT INTO dekontlar (donem, dekont_no, tarih, tur, cari_id, tutar, aciklama) VALUES (%s,%s,%s,%s,%s,%s,%s)",
+                  (d, f"DK-{d}-{int(datetime.now().timestamp())}", request.form["tarih"], request.form["tur"], int(request.form["cari_id"]), float(request.form["tutar"]), request.form.get("aciklama", "")))
+        conn.commit()
+    c.execute("SELECT id, ad FROM cariler WHERE donem=%s ORDER BY ad", (d,)); cariler = c.fetchall()
+    c.execute("SELECT dk.*, c.ad as cari_ad FROM dekontlar dk LEFT JOIN cariler c ON c.id=dk.cari_id WHERE dk.donem=%s ORDER BY dk.id DESC", (d,)); liste = c.fetchall()
+    c.close(); conn.close()
+    rows = "".join(f"<tr><td>{x['donem']}</td><td>{x['dekont_no']}</td><td>{x['tarih']}</td><td>{x['tur']}</td><td>{x['cari_ad'] or '-'}</td><td><strong>{float(x['tutar']):,.2f} ₺</strong></td></tr>" for x in liste)
+    return page(f"""
+    <div class="win-panel"><div class="win-header"><h2>Dekont / EFT / Havale (Dönem: {d})</h2></div>
+      <form method="post" class="form-row">
+        <div class="fld"><label>Tarih</label><input type="date" name="tarih" value="{date.today().isoformat()}" required></div>
+        <div class="fld"><label>Tür</label><select name="tur"><option>Gelen Havale / EFT</option><option>Giden Havale / EFT</option></select></div>
+        <div class="fld"><label>Cari</label><select name="cari_id">{''.join(f"<option value='{x['id']}'>{x['ad']}</option>" for x in cariler)}</select></div>
+        <div class="fld"><label>Tutar</label><input type="number" step="0.01" name="tutar" required></div>
+        <div class="fld"><label>Açıklama</label><input name="aciklama"></div>
+        <div class="fld" style="display:flex;align-items:flex-end;"><button class="btn btn-blue">İşle</button></div>
+      </form>
+    </div>
+    <div class="win-panel"><table><tr><th>Dönem</th><th>No</th><th>Tarih</th><th>Tür</th><th>Cari</th><th>Tutar</th></tr>{rows}</table></div>
+    """, tab="Dekont")
+
+
+@app.route("/cek-senet", methods=["GET", "POST"])
+@login_required
+def cek_senet():
+    d = aktif_donem()
+    conn = get_db(); c = conn.cursor()
+    if request.method == "POST":
+        c.execute("INSERT INTO cek_senet (donem, portfoy_no, tur, yon, cari_id, vade_tarihi, banka_adi, tutar, durum) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                  (d, f"CS-{d}-{int(datetime.now().timestamp())}", request.form["tur"], request.form["yon"], int(request.form["cari_id"]), request.form["vade_tarihi"], request.form.get("banka_adi", ""), float(request.form["tutar"]), request.form["durum"]))
+        conn.commit()
+    c.execute("SELECT id, ad FROM cariler WHERE donem=%s ORDER BY ad", (d,)); cariler = c.fetchall()
+    c.execute("SELECT cs.*, c.ad as cari_ad FROM cek_senet cs LEFT JOIN cariler c ON c.id=cs.cari_id WHERE cs.donem=%s ORDER BY cs.vade_tarihi", (d,)); liste = c.fetchall()
+    c.close(); conn.close()
+    rows = "".join(f"<tr><td>{x['donem']}</td><td>{x['portfoy_no']}</td><td>{x['tur']}</td><td>{x['cari_ad'] or '-'}</td><td>{x['vade_tarihi']}</td><td><strong>{float(x['tutar']):,.2f} ₺</strong></td><td>{x['durum']}</td></tr>" for x in liste)
+    return page(f"""
+    <div class="win-panel"><div class="win-header"><h2>Çek / Senet Portföyü (Dönem: {d})</h2></div>
+      <form method="post" class="form-row">
+        <div class="fld"><label>Tür</label><select name="tur"><option>Çek</option><option>Senet</option></select></div>
+        <div class="fld"><label>Yön</label><select name="yon"><option>Müşteri Çeki/Senedi</option><option>Kendi Çekimiz/Senedimiz</option></select></div>
+        <div class="fld"><label>Cari</label><select name="cari_id">{''.join(f"<option value='{x['id']}'>{x['ad']}</option>" for x in cariler)}</select></div>
+        <div class="fld"><label>Vade</label><input type="date" name="vade_tarihi" value="{date.today().isoformat()}" required></div>
+        <div class="fld"><label>Banka</label><input name="banka_adi"></div>
+        <div class="fld"><label>Tutar</label><input type="number" step="0.01" name="tutar" required></div>
+        <div class="fld"><label>Durum</label><select name="durum"><option>Portföyde</option><option>Cari Ciro Edildi</option><option>Tahsil / Ödendi</option></select></div>
+        <div class="fld" style="display:flex;align-items:flex-end;"><button class="btn btn-blue">Kaydet</button></div>
+      </form>
+    </div>
+    <div class="win-panel"><table><tr><th>Dönem</th><th>No</th><th>Tür</th><th>Cari</th><th>Vade</th><th>Tutar</th><th>Durum</th></tr>{rows}</table></div>
+    """, tab="Çek ve Senet")
+
+
+@app.route("/uretim", methods=["GET", "POST"])
+@login_required
+def uretim():
+    d = aktif_donem()
+    conn = get_db(); c = conn.cursor()
+    if request.method == "POST":
+        mid = int(request.form["mamul_id"])
+        mik = float(request.form["miktar"])
+        c.execute("INSERT INTO is_emirleri (donem, emri_no, tarih, mamul_id, miktar, durum) VALUES (%s,%s,%s,%s,%s,'Tamamlandı')",
+                  (d, f"URT-{d}-{int(datetime.now().timestamp())}", date.today().isoformat(), mid, mik))
+        c.execute("UPDATE urunler SET stok = stok + %s WHERE id=%s AND donem=%s", (mik, mid, d))
+        conn.commit()
+    c.execute("SELECT id, kod, ad FROM urunler WHERE donem=%s ORDER BY ad", (d,)); urunler = c.fetchall()
+    c.execute("SELECT ie.*, u.ad as mamul FROM is_emirleri ie JOIN urunler u ON u.id=ie.mamul_id WHERE ie.donem=%s ORDER BY ie.id DESC", (d,)); emirler = c.fetchall()
+    c.close(); conn.close()
+    rows = "".join(f"<tr><td>{e['donem']}</td><td>{e['emri_no']}</td><td>{e['tarih']}</td><td>{e['mamul']}</td><td>{float(e['miktar']):,.0f}</td></tr>" for e in emirler)
+    return page(f"""
+    <div class="win-panel"><div class="win-header"><h2>Üretim Sonu Veri Girişi (Dönem: {d})</h2></div>
+      <form method="post" class="form-row">
+        <div class="fld"><label>Mamul</label><select name="mamul_id">{''.join(f"<option value='{u['id']}'>{u['kod']} - {u['ad']}</option>" for u in urunler)}</select></div>
+        <div class="fld"><label>Miktar</label><input type="number" step="1" name="miktar" value="10"></div>
+        <div class="fld" style="display:flex;align-items:flex-end;"><button class="btn btn-green">Üretimi İşle</button></div>
+      </form>
+    </div>
+    <div class="win-panel"><table><tr><th>Dönem</th><th>Emir No</th><th>Tarih</th><th>Mamul</th><th>Miktar</th></tr>{rows}</table></div>
+    """, tab="Üretim")
+
+
+@app.route("/personel", methods=["GET", "POST"])
+@login_required
+def personel():
+    conn = get_db(); c = conn.cursor()
+    if request.method == "POST":
+        c.execute("INSERT INTO personel (sicil_no, ad_soyad, departman, gorev, net_maas, sgk_maliyeti) VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT (sicil_no) DO NOTHING",
+                  (request.form["sicil_no"], request.form["ad_soyad"], request.form["departman"], request.form["gorev"], float(request.form["net_maas"]), float(request.form["sgk_maliyeti"])))
+        conn.commit()
+    c.execute("SELECT * FROM personel ORDER BY id DESC"); liste = c.fetchall()
+    c.close(); conn.close()
+    rows = "".join(f"<tr><td>{p['sicil_no']}</td><td>{p['ad_soyad']}</td><td>{p['departman']}</td><td>{float(p['net_maas']):,.2f} ₺</td><td>{float(p['sgk_maliyeti']):,.2f} ₺</td></tr>" for p in liste)
+    return page(f"""
+    <div class="win-panel"><div class="win-header"><h2>Personel & Bordro</h2></div>
+      <form method="post" class="form-row">
+        <div class="fld"><label>Sicil</label><input name="sicil_no" required></div>
+        <div class="fld"><label>Ad Soyad</label><input name="ad_soyad" required></div>
+        <div class="fld"><label>Departman</label><input name="departman" value="Üretim"></div>
+        <div class="fld"><label>Görev</label><input name="gorev"></div>
+        <div class="fld"><label>Net Maaş</label><input type="number" step="0.01" name="net_maas" required></div>
+        <div class="fld"><label>SGK</label><input type="number" step="0.01" name="sgk_maliyeti" required></div>
+        <div class="fld" style="display:flex;align-items:flex-end;"><button class="btn btn-blue">Ekle</button></div>
+      </form>
+    </div>
+    <div class="win-panel"><table><tr><th>Sicil</th><th>Ad Soyad</th><th>Departman</th><th>Net Maaş</th><th>SGK</th></tr>{rows}</table></div>
+    """, tab="Personel")
+
+
+@app.route("/perakende", methods=["GET", "POST"])
+@login_required
+def perakende():
+    d = aktif_donem()
+    conn = get_db(); c = conn.cursor()
+    if request.method == "POST":
+        uid = int(request.form["urun_id"]); mik = float(request.form["miktar"])
+        c.execute("SELECT satis_fiyat FROM urunler WHERE id=%s AND donem=%s", (uid, d))
+        row = c.fetchone()
+        if row:
+            fiyat = float(row["satis_fiyat"])
+            c.execute("UPDATE urunler SET stok = stok - %s WHERE id=%s AND donem=%s", (mik, uid, d))
+            c.execute("UPDATE kasa SET bakiye = bakiye + %s WHERE donem=%s", (fiyat * mik, d))
+        conn.commit()
+    c.execute("SELECT id, kod, ad, satis_fiyat FROM urunler WHERE donem=%s ORDER BY ad", (d,)); urunler = c.fetchall()
+    c.close(); conn.close()
+    return page(f"""
+    <div class="win-panel"><div class="win-header"><h2>Perakende Satış POS (Dönem: {d})</h2></div>
+      <form method="post" class="form-row">
+        <div class="fld"><label>Ürün</label><select name="urun_id">{''.join(f"<option value='{u['id']}'>{u['kod']} - {u['ad']} ({float(u['satis_fiyat']):,.2f} ₺)</option>" for u in urunler)}</select></div>
+        <div class="fld"><label>Adet</label><input type="number" name="miktar" value="1" min="1"></div>
+        <div class="fld" style="display:flex;align-items:flex-end;"><button class="btn btn-green">Peşin Satış</button></div>
+      </form>
+    </div>
+    """, tab="Perakende Satış")
+
+
+@app.route("/muhasebe")
+@login_required
+def muhasebe():
+    d = aktif_donem()
+    conn = get_db(); c = conn.cursor()
+    c.execute("SELECT COALESCE(SUM(toplam),0) FROM faturalar WHERE tip='satis' AND donem=%s", (d,)); satis = float(c.fetchone()[0])
+    c.execute("SELECT COALESCE(SUM(toplam),0) FROM faturalar WHERE tip='alis' AND donem=%s", (d,)); alis = float(c.fetchone()[0])
+    c.execute("SELECT COALESCE(SUM(bakiye),0) FROM kasa WHERE donem=%s", (d,)); kasa_b = float(c.fetchone()[0])
+    c.execute("SELECT COALESCE(SUM(bakiye),0) FROM banka WHERE donem=%s", (d,)); banka_b = float(c.fetchone()[0])
+    c.close(); conn.close()
+    mizan = [("100", "KASA HESABI", kasa_b, 0), ("102", "BANKALAR HESABI", banka_b, 0), ("120", "ALICILAR HESABI", satis, 0), ("320", "SATICILAR HESABI", 0, alis), ("600", "YURTİÇİ SATIŞLAR", 0, satis)]
+    rows = "".join(f"<tr><td><strong>{k}</strong></td><td>{a}</td><td>{b:,.2f} ₺</td><td>{al:,.2f} ₺</td><td><strong>{b-al:,.2f} ₺</strong></td></tr>" for k, a, b, al in mizan)
+    return page(f"""<div class="win-panel"><div class="win-header"><h2>Mizan Özeti (Dönem: {d})</h2></div><table><tr><th>Kod</th><th>Hesap</th><th>Borç</th><th>Alacak</th><th>Bakiye</th></tr>{rows}</table></div>""", tab="Muhasebe")
+
+
+@app.route("/e-islemler")
+@login_required
+def e_islemler():
+    d = aktif_donem()
+    conn = get_db(); c = conn.cursor()
+    c.execute("SELECT f.*, c.ad as cari_ad FROM faturalar f LEFT JOIN cariler c ON c.id=f.cari_id WHERE f.donem=%s ORDER BY f.id DESC", (d,))
+    liste = c.fetchall()
+    c.close(); conn.close()
+    rows = "".join(f"<tr><td>{f['donem']}</td><td>{f['no']}</td><td>{f['belge_turu']}</td><td>{f['tip'].upper()}</td><td>{f['cari_ad'] or '-'}</td><td>{float(f['toplam']):,.2f} ₺</td></tr>" for f in liste)
+    return page(f"""<div class="win-panel"><div class="win-header"><h2>E-İşlemler (Dönem: {d})</h2></div><table><tr><th>Dönem</th><th>No</th><th>Belge</th><th>Yön</th><th>Cari</th><th>Tutar</th></tr>{rows}</table></div>""", tab="E-İşlemler")
+
+
+@app.route("/servisler", methods=["GET", "POST"])
+@login_required
+def servisler():
+    d = aktif_donem()
+    conn = get_db(); c = conn.cursor()
+    if request.method == "POST":
+        c.execute("INSERT INTO servis_kayitlari (donem, servis_no, tarih, cari_id, urun_ad, ariza, tutar, durum) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+                  (d, f"SRV-{d}-{int(datetime.now().timestamp())}", date.today().isoformat(), int(request.form["cari_id"]), request.form["urun_ad"], request.form["ariza"], float(request.form.get("tutar", 0) or 0), request.form["durum"]))
+        conn.commit()
+    c.execute("SELECT id, ad FROM cariler WHERE donem=%s ORDER BY ad", (d,)); cariler = c.fetchall()
+    c.execute("SELECT s.*, c.ad as cari_ad FROM servis_kayitlari s LEFT JOIN cariler c ON c.id=s.cari_id WHERE s.donem=%s ORDER BY s.id DESC", (d,)); liste = c.fetchall()
+    c.close(); conn.close()
+    rows = "".join(f"<tr><td>{x['donem']}</td><td>{x['servis_no']}</td><td>{x['cari_ad'] or '-'}</td><td>{x['urun_ad']}</td><td>{x['ariza']}</td><td>{float(x['tutar']):,.2f} ₺</td></tr>" for x in liste)
+    return page(f"""
+    <div class="win-panel"><div class="win-header"><h2>Servisler (Dönem: {d})</h2></div>
+      <form method="post" class="form-row">
+        <div class="fld"><label>Cari</label><select name="cari_id">{''.join(f"<option value='{x['id']}'>{x['ad']}</option>" for x in cariler)}</select></div>
+        <div class="fld"><label>Ürün</label><input name="urun_ad" required></div>
+        <div class="fld"><label>Arıza</label><input name="ariza" required></div>
+        <div class="fld"><label>Ücret</label><input type="number" step="0.01" name="tutar" value="0"></div>
+        <div class="fld"><label>Durum</label><select name="durum"><option>Açık</option><option>Tamamlandı</option></select></div>
+        <div class="fld" style="display:flex;align-items:flex-end;"><button class="btn btn-blue">Kaydet</button></div>
+      </form>
+    </div>
+    <div class="win-panel"><table><tr><th>Dönem</th><th>No</th><th>Cari</th><th>Ürün</th><th>Açıklama</th><th>Tutar</th></tr>{rows}</table></div>
+    """, tab="Servisler")
+
+
+@app.route("/pazaryeri", methods=["GET", "POST"])
+@login_required
+def pazaryeri():
+    d = aktif_donem()
+    conn = get_db(); c = conn.cursor()
+    if request.method == "POST":
+        c.execute("INSERT INTO pazaryeri_siparisler (donem, platform, siparis_no, tarih, musteri_ad, urun_ad, miktar, tutar, komisyon, kargo) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (siparis_no) DO NOTHING",
+                  (d, request.form["platform"], request.form["siparis_no"], date.today().isoformat(), request.form["musteri_ad"], request.form["urun_ad"], float(request.form["miktar"]), float(request.form["tutar"]), float(request.form.get("komisyon", 0) or 0), float(request.form.get("kargo", 0) or 0)))
+        conn.commit()
+    c.execute("SELECT * FROM pazaryeri_siparisler WHERE donem=%s ORDER BY id DESC", (d,)); liste = c.fetchall()
+    c.close(); conn.close()
+    rows = "".join(f"<tr><td>{p['donem']}</td><td><strong>{p['platform']}</strong></td><td>{p['siparis_no']}</td><td>{p['musteri_ad']}</td><td>{float(p['tutar']):,.2f} ₺</td><td><strong>{float(p['tutar']-p['komisyon']-p['kargo']):,.2f} ₺</strong></td></tr>" for p in liste)
+    return page(f"""
+    <div class="win-panel"><div class="win-header"><h2>Pazaryeri Sipariş (Dönem: {d})</h2></div>
+      <form method="post" class="form-row">
+        <div class="fld"><label>Platform</label><select name="platform"><option>Trendyol</option><option>Hepsiburada</option><option>N11</option><option>EpttAVM</option></select></div>
+        <div class="fld"><label>Sipariş No</label><input name="siparis_no" required></div>
+        <div class="fld"><label>Müşteri</label><input name="musteri_ad" required></div>
+        <div class="fld"><label>Ürün</label><input name="urun_ad" required></div>
+        <div class="fld"><label>Adet</label><input type="number" name="miktar" value="1"></div>
+        <div class="fld"><label>Tutar</label><input type="number" step="0.01" name="tutar" required></div>
+        <div class="fld"><label>Komisyon</label><input type="number" step="0.01" name="komisyon" value="0"></div>
+        <div class="fld"><label>Kargo</label><input type="number" step="0.01" name="kargo" value="0"></div>
+        <div class="fld" style="display:flex;align-items:flex-end;"><button class="btn btn-blue">Ekle</button></div>
+      </form>
+    </div>
+    <div class="win-panel"><table><tr><th>Dönem</th><th>Platform</th><th>No</th><th>Müşteri</th><th>Brüt</th><th>Net</th></tr>{rows}</table></div>
+    """, tab="Pazaryeri Sipariş")
+
+
+@app.route("/sabit-giderler", methods=["GET", "POST"])
+@login_required
+def sabit_giderler():
+    d = aktif_donem()
+    conn = get_db(); c = conn.cursor()
+    if request.method == "POST":
+        c.execute("INSERT INTO sabit_giderler (donem, donem_ay, kategori, ad, tutar, aciklama) VALUES (%s,%s,%s,%s,%s,%s)",
+                  (d, request.form["donem_ay"], request.form["kategori"], request.form["ad"], float(request.form["tutar"]), request.form.get("aciklama", "")))
+        conn.commit()
+    c.execute("SELECT * FROM sabit_giderler WHERE donem=%s ORDER BY id DESC", (d,)); liste = c.fetchall()
+    c.close(); conn.close()
+    rows = "".join(f"<tr><td>{g['donem']}</td><td>{g['donem_ay']}</td><td>{g['kategori']}</td><td>{g['ad']}</td><td><strong>{float(g['tutar']):,.2f} ₺</strong></td></tr>" for g in liste)
+    return page(f"""
+    <div class="win-panel"><div class="win-header"><h2>Sabit Giderler (Dönem: {d})</h2></div>
+      <form method="post" class="form-row">
+        <div class="fld"><label>Ay</label><input type="month" name="donem_ay" value="{d}-12" required></div>
+        <div class="fld"><label>Kategori</label><select name="kategori"><option>Kira</option><option>SMMM</option><option>Elektrik / Su</option><option>Diğer</option></select></div>
+        <div class="fld"><label>Gider</label><input name="ad" required></div>
+        <div class="fld"><label>Tutar</label><input type="number" step="0.01" name="tutar" required></div>
+        <div class="fld"><label>Not</label><input name="aciklama"></div>
+        <div class="fld" style="display:flex;align-items:flex-end;"><button class="btn btn-blue">Kaydet</button></div>
+      </form>
+    </div>
+    <div class="win-panel"><table><tr><th>Dönem</th><th>Ay</th><th>Kategori</th><th>Gider</th><th>Tutar</th></tr>{rows}</table></div>
+    """, tab="Sabit Giderler")
+
+
+@app.route("/finans/raporlar")
+@login_required
+def finans_raporlar():
+    d = aktif_donem()
+    conn = get_db(); c = conn.cursor()
+    c.execute("SELECT COALESCE(SUM(toplam),0) FROM faturalar WHERE tip='satis' AND donem=%s", (d,)); satis = float(c.fetchone()[0])
+    c.execute("SELECT COALESCE(SUM(toplam),0) FROM faturalar WHERE tip='alis' AND donem=%s", (d,)); alis = float(c.fetchone()[0])
+    c.execute("SELECT COALESCE(SUM(tutar),0) FROM sabit_giderler WHERE donem=%s", (d,)); sabit = float(c.fetchone()[0])
+    c.close(); conn.close()
+    return page(f"""
+    <div class="win-panel"><div class="win-header"><h2>Dönem Finansal Raporu (Dönem: {d})</h2></div>
+      <table>
+        <tr><th>Kalem</th><th>Dönem Toplamı ({d})</th></tr>
+        <tr><td>Satış</td><td><strong>{satis:,.2f} ₺</strong></td></tr>
+        <tr><td>Alış</td><td>{alis:,.2f} ₺</td></tr>
+        <tr><td>Sabit Giderler</td><td>{sabit:,.2f} ₺</td></tr>
+        <tr><th>Net Fark</th><th>{satis - alis - sabit:,.2f} ₺</th></tr>
+      </table>
+    </div>
+    """, tab="Borç Alacak")
+
+
+@app.route("/bayi", methods=["GET", "POST"])
+@login_required
+def bayi():
+    d = aktif_donem()
+    conn = get_db(); c = conn.cursor()
+    if request.method == "POST":
+        uid = int(request.form["urun_id"]); mik = float(request.form["miktar"])
+        c.execute("SELECT satis_fiyat FROM urunler WHERE id=%s AND donem=%s", (uid, d))
+        row = c.fetchone()
+        if row:
+            c.execute("INSERT INTO siparisler (donem, cari_id, tarih, durum, toplam) VALUES (%s,%s,%s,'bekliyor',%s)",
+                      (d, session.get("cari_id"), date.today().isoformat(), float(row["satis_fiyat"]) * mik))
+        conn.commit()
+    c.execute("SELECT * FROM urunler WHERE donem=%s ORDER BY ad", (d,)); urunler = c.fetchall()
+    c.close(); conn.close()
+    rows = "".join(f"<tr><td>{u['kod']}</td><td>{u['ad']}</td><td>{float(u['satis_fiyat']):,.2f} ₺</td><td><form method='post' style='display:flex;gap:4px;'><input type='hidden' name='urun_id' value='{u['id']}'><input type='number' name='miktar' value='1' style='width:65px;'><button class='btn btn-blue'>Sipariş</button></form></td></tr>" for u in urunler)
+    return page(f"""<div class="win-panel"><div class="win-header"><h2>Bayi Kataloğu (Dönem: {d})</h2></div><table><tr><th>Kod</th><th>Ürün</th><th>Fiyat</th><th>İşlem</th></tr>{rows}</table></div>""", tab="Mağaza & Mobil")
+
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)), debug=True)

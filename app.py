@@ -39,6 +39,11 @@ def init_db():
     CREATE TABLE IF NOT EXISTS stok_hareketleri (
         id SERIAL PRIMARY KEY, urun_id INTEGER, tarih TEXT, tip TEXT, belge_no TEXT, cari_id INTEGER, giris REAL DEFAULT 0, cikis REAL DEFAULT 0, birim_fiyat REAL DEFAULT 0
     );
+    
+    -- YENİ: Sabit Giderler Tablosu
+    CREATE TABLE IF NOT EXISTS sabit_giderler (
+        id SERIAL PRIMARY KEY, ad TEXT, tutar REAL DEFAULT 0, kategori TEXT, aciklama TEXT
+    );
     ''')
     
     c.execute("INSERT INTO sirketler (ad) VALUES ('ASVERA TİCARET') ON CONFLICT (ad) DO NOTHING;")
@@ -150,6 +155,8 @@ tr:hover { background: #fcfcfc; }
             <a href="/cariler" class="menu-item {% if request.path == '/cariler' %}active{% endif %}"><i class="fas fa-users"></i> <span>Cari Hesaplar</span></a>
             <a href="/urunler" class="menu-item {% if request.path == '/urunler' %}active{% endif %}"><i class="fas fa-box"></i> <span>Stok Kartları</span></a>
             <a href="/stok/hareketler" class="menu-item {% if request.path == '/stok/hareketler' %}active{% endif %}"><i class="fas fa-exchange-alt"></i> <span>Stok Hareketleri</span></a>
+            <a href="/finans/raporlar" class="menu-item {% if request.path == '/finans/raporlar' %}active{% endif %}"><i class="fas fa-chart-pie"></i> <span>Finansal Raporlar</span></a>
+            <a href="/sabit-giderler" class="menu-item {% if request.path == '/sabit-giderler' %}active{% endif %}"><i class="fas fa-file-invoice-dollar"></i> <span>Sabit Giderler</span></a>
             <a href="/kasa" class="menu-item {% if request.path == '/kasa' %}active{% endif %}"><i class="fas fa-wallet"></i> <span>Kasa / Banka</span></a>
             <a href="/tahsilat" class="menu-item {% if request.path == '/tahsilat' %}active{% endif %}"><i class="fas fa-hand-holding-usd"></i> <span>Tahsilat</span></a>
             <a href="/odeme" class="menu-item {% if request.path == '/odeme' %}active{% endif %}"><i class="fas fa-money-bill-wave"></i> <span>Ödeme</span></a>
@@ -292,7 +299,7 @@ def index():
         <div style="display:flex; gap:15px; flex-wrap:wrap;">
             <a href="/admin/siparisler" class="btn btn-primary"><i class="fas fa-check"></i> Siparişleri Onayla</a>
             <a href="/fatura/yeni" class="btn btn-success"><i class="fas fa-plus"></i> Manuel Fatura Kes</a>
-            <a href="/stok/hareketler" class="btn btn-outline"><i class="fas fa-exchange-alt"></i> Depo Hareketleri</a>
+            <a href="/finans/raporlar" class="btn btn-outline"><i class="fas fa-chart-pie"></i> Finansal Raporlar</a>
         </div>
     </div>
     
@@ -327,6 +334,101 @@ def index():
         options: {{ responsive: true, plugins: {{ legend: {{ position: 'bottom' }} }} }}
     }});
     </script>""")
+
+# --- FİNANSAL RAPORLAR (YENİ) ---
+@app.route('/finans/raporlar')
+@login_required
+def finans_raporlar():
+    if session.get('rol') != 'admin': return redirect('/cikis')
+    conn = get_db(); c = conn.cursor()
+    
+    # Aylık Kâr-Zarar
+    c.execute("SELECT COALESCE(SUM(toplam),0) FROM faturalar WHERE tip='satis'"); toplam_satis = c.fetchone()[0]
+    c.execute("SELECT COALESCE(SUM(toplam),0) FROM faturalar WHERE tip='alis'"); toplam_alis = c.fetchone()[0]
+    c.execute("SELECT COALESCE(SUM(tutar),0) FROM sabit_giderler"); toplam_sabit = c.fetchone()[0]
+    net_kar = toplam_satis - toplam_alis - toplam_sabit
+    
+    # Nakit Akışı
+    c.execute("SELECT COALESCE(SUM(bakiye),0) FROM kasa"); kasa_bakiye = c.fetchone()[0]
+    c.execute("SELECT COALESCE(SUM(bakiye),0) FROM banka"); banka_bakiye = c.fetchone()[0]
+    
+    # Borç/Alacak Özeti
+    c.execute("""
+        SELECT 
+            COALESCE(SUM(CASE WHEN tip='satis' THEN toplam ELSE 0 END),0) as toplam_alacak,
+            COALESCE(SUM(CASE WHEN tip='alis' THEN toplam ELSE 0 END),0) as toplam_borc
+        FROM faturalar
+    """)
+    bakiye_ozet = c.fetchone()
+    
+    # Sabit Giderler Listesi
+    c.execute("SELECT * FROM sabit_giderler ORDER BY kategori, ad")
+    giderler = c.fetchall()
+    c.close(); conn.close()
+    
+    gider_trs = "".join(f"<tr><td>{g['kategori']}</td><td>{g['ad']}</td><td>{g['tutar']:,.2f} TL</td><td>{g['aciklama'] or '-'}</td></tr>" for g in giderler)
+    
+    return page(f"""
+    <div class="card-header"><h2 class="card-title"><i class="fas fa-chart-pie"></i> Aylık Finansal Raporlar</h2></div>
+    
+    <div class="dashboard-grid">
+        <div class="stat-card"><div class="stat-icon" style="background: #2ec4b6;"><i class="fas fa-arrow-up"></i></div><div class="stat-info"><h3>{toplam_satis:,.2f} TL</h3><p>Toplam Satış</p></div></div>
+        <div class="stat-card"><div class="stat-icon" style="background: #e71d36;"><i class="fas fa-arrow-down"></i></div><div class="stat-info"><h3>{toplam_alis:,.2f} TL</h3><p>Toplam Alış</p></div></div>
+        <div class="stat-card"><div class="stat-icon" style="background: #f39c12;"><i class="fas fa-file-invoice-dollar"></i></div><div class="stat-info"><h3>{toplam_sabit:,.2f} TL</h3><p>Sabit Giderler</p></div></div>
+        <div class="stat-card"><div class="stat-icon" style="background: {'#2ec4b6' if net_kar >= 0 else '#e71d36'};"><i class="fas fa-balance-scale"></i></div><div class="stat-info"><h3>{net_kar:,.2f} TL</h3><p>Net Kâr</p></div></div>
+    </div>
+
+    <div style="display:grid; grid-template-columns: 1fr 1fr; gap:20px; margin-top:20px;">
+        <div class="card">
+            <div class="card-title" style="margin-bottom:15px;">Nakit Akışı Özeti</div>
+            <div class="total-row"><span>Kasa Bakiyesi</span> <span style="font-weight:bold;">{kasa_bakiye:,.2f} TL</span></div>
+            <div class="total-row"><span>Banka Bakiyesi</span> <span style="font-weight:bold;">{banka_bakiye:,.2f} TL</span></div>
+            <div class="total-row main"><span>Toplam Nakit</span> <span class="amount">{kasa_bakiye + banka_bakiye:,.2f} TL</span></div>
+        </div>
+        <div class="card">
+            <div class="card-title" style="margin-bottom:15px;">Borç / Alacak Özeti</div>
+            <div class="total-row"><span>Toplam Alacak</span> <span style="font-weight:bold; color:var(--success);">{bakiye_ozet['toplam_alacak']:,.2f} TL</span></div>
+            <div class="total-row"><span>Toplam Borç</span> <span style="font-weight:bold; color:var(--danger);">{bakiye_ozet['toplam_borc']:,.2f} TL</span></div>
+            <div class="total-row main"><span>Net Bakiye</span> <span class="amount">{bakiye_ozet['toplam_alacak'] - bakiye_ozet['toplam_borc']:,.2f} TL</span></div>
+        </div>
+    </div>
+
+    <div class="card" style="margin-top:20px;">
+        <div class="card-title" style="margin-bottom:15px;">Sabit Gider Listesi</div>
+        <div class="table-responsive"><table><tr><th>Kategori</th><th>Gider Adı</th><th>Tutar</th><th>Açıklama</th></tr>{gider_trs}</table></div>
+    </div>""")
+
+# --- SABİT GİDERLER (YENİ) ---
+@app.route('/sabit-giderler', methods=['GET', 'POST'])
+@login_required
+def sabit_giderler():
+    if session.get('rol') != 'admin': return redirect('/cikis')
+    conn = get_db(); c = conn.cursor()
+    if request.method == 'POST':
+        c.execute("INSERT INTO sabit_giderler (ad, tutar, kategori, aciklama) VALUES (%s,%s,%s,%s)", 
+                  (request.form['ad'], float(request.form['tutar']), request.form['kategori'], request.form.get('aciklama','')))
+        conn.commit(); c.close(); conn.close(); return redirect('/sabit-giderler')
+    
+    c.execute("SELECT * FROM sabit_giderler ORDER BY kategori, ad")
+    giderler = c.fetchall(); c.close(); conn.close()
+    
+    gider_trs = "".join(f"<tr><td>{g['kategori']}</td><td>{g['ad']}</td><td>{g['tutar']:,.2f} TL</td><td>{g['aciklama'] or '-'}</td></tr>" for g in giderler)
+    
+    return page(f"""
+    <div class="card-header"><h2 class="card-title"><i class="fas fa-file-invoice-dollar"></i> Sabit Gider Yönetimi</h2></div>
+    <div class="card">
+        <h3 class="card-title" style="margin-bottom:15px;">Yeni Sabit Gider Ekle</h3>
+        <form method="post">
+            <div style="display:grid; grid-template-columns: 1fr 2fr 1fr 2fr; gap:15px;">
+                <div class="form-group"><label>Kategori</label><select name="kategori"><option value="Kira">Kira</option><option value="Personel">Personel</option><option value="Vergi">Vergi</option><option value="Hizmet">Hizmet</option><option value="Diğer">Diğer</option></select></div>
+                <div class="form-group"><label>Gider Adı</label><input name="ad" placeholder="Örn: Ofis Kirası" required></div>
+                <div class="form-group"><label>Tutar</label><input name="tutar" type="number" step="0.01" required></div>
+                <div class="form-group"><label>Açıklama</label><input name="aciklama"></div>
+            </div>
+            <button type="submit" class="btn btn-success"><i class="fas fa-plus"></i> Gider Ekle</button>
+        </form>
+    </div>
+    <div class="card" style="padding:0; overflow:hidden;"><div class="table-responsive"><table><tr><th>Kategori</th><th>Gider Adı</th><th>Tutar</th><th>Açıklama</th></tr>{gider_trs}</table></div></div>""")
 
 # --- STOK HAREKETLERİ ---
 @app.route('/stok/hareketler')

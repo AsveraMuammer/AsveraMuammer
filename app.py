@@ -236,14 +236,11 @@ def index():
     if session.get('rol') != 'admin': return redirect('/cikis')
     conn = get_db(); c = conn.cursor()
     
-    # Genel İstatistikler
     c.execute("SELECT COUNT(*) FROM urunler"); urun = c.fetchone()[0]
     c.execute("SELECT COUNT(*) FROM cariler"); cari = c.fetchone()[0]
     c.execute("SELECT COUNT(*) FROM siparisler WHERE durum='bekliyor'"); siparis = c.fetchone()[0]
     c.execute("SELECT COALESCE(SUM(toplam),0) FROM faturalar WHERE tip='satis'"); satis = c.fetchone()[0]
-    c.execute("SELECT COALESCE(SUM(toplam),0) FROM faturalar WHERE tip='alis'"); alis = c.fetchone()[0]
     
-    # En Çok Satan 5 Ürün (Grafik için)
     c.execute("""
         SELECT u.ad, SUM(fk.miktar) as toplam_miktar 
         FROM fatura_kalemleri fk 
@@ -255,7 +252,6 @@ def index():
     """)
     en_cok_satan = c.fetchall()
     
-    # Son 6 Ayın Satış Trendi (Grafik için)
     c.execute("""
         SELECT TO_CHAR(TO_DATE(tarih, 'YYYY-MM-DD'), 'YYYY-MM') as ay, SUM(toplam) as toplam
         FROM faturalar 
@@ -264,13 +260,10 @@ def index():
         ORDER BY ay DESC LIMIT 6
     """)
     aylik_satis = c.fetchall()
-    
     c.close(); conn.close()
     
-    # Grafik Verilerini JSON'a Çevir
     urun_isimleri = [u['ad'] for u in reversed(en_cok_satan)]
     urun_miktarlari = [float(u['toplam_miktar']) for u in reversed(en_cok_satan)]
-    
     aylar = [a['ay'] for a in reversed(aylik_satis)]
     aylik_toplamlar = [float(a['toplam']) for a in reversed(aylik_satis)]
 
@@ -304,7 +297,6 @@ def index():
     </div>
     
     <script>
-    // Satış Grafiği
     const ctx1 = document.getElementById('satisGrafik').getContext('2d');
     new Chart(ctx1, {{
         type: 'line',
@@ -322,7 +314,6 @@ def index():
         options: {{ responsive: true, plugins: {{ legend: {{ display: false }} }} }}
     }});
 
-    // Ürün Grafiği
     const ctx2 = document.getElementById('urunGrafik').getContext('2d');
     new Chart(ctx2, {{
         type: 'doughnut',
@@ -816,13 +807,13 @@ def cari_ekstre(cid):
     
     hareketler = []
     c.execute("SELECT * FROM faturalar WHERE cari_id=%s AND tip='satis'",(cid,))
-    for f in c.fetchall(): hareketler.append((f['tarih'], 'Satış Faturası', f['no'], f['vade_tarihi'] or '-', f['toplam'], 0))
+    for f in c.fetchall(): hareketler.append((f['tarih'], 'Satış Faturası', f['no'], f['vade_tarihi'] or '-', f['toplam'], 0, f['id']))
     c.execute("SELECT * FROM faturalar WHERE cari_id=%s AND tip='alis'",(cid,))
-    for f in c.fetchall(): hareketler.append((f['tarih'], 'Alış Faturası', f['no'], f['vade_tarihi'] or '-', 0, f['toplam']))
+    for f in c.fetchall(): hareketler.append((f['tarih'], 'Alış Faturası', f['no'], f['vade_tarihi'] or '-', 0, f['toplam'], f['id']))
     c.execute("SELECT * FROM tahsilat WHERE cari_id=%s",(cid,))
-    for t in c.fetchall(): hareketler.append((t['tarih'], 'Tahsilat', t['aciklama'] or '-', t['tarih'], 0, t['tutar']))
+    for t in c.fetchall(): hareketler.append((t['tarih'], 'Tahsilat', t['aciklama'] or '-', t['tarih'], 0, t['tutar'], None))
     c.execute("SELECT * FROM odeme WHERE cari_id=%s",(cid,))
-    for o in c.fetchall(): hareketler.append((o['tarih'], 'Ödeme', o['aciklama'] or '-', o['tarih'], o['tutar'], 0))
+    for o in c.fetchall(): hareketler.append((o['tarih'], 'Ödeme', o['aciklama'] or '-', o['tarih'], o['tutar'], 0, None))
     
     c.close(); conn.close()
     hareketler.sort(key=lambda x: x[0])
@@ -830,7 +821,8 @@ def cari_ekstre(cid):
     trs = ""; tb = 0; ta = 0; bakiye = 0
     for h in hareketler:
         tb += h[4]; ta += h[5]; bakiye += (h[4] - h[5])
-        trs += f"<tr><td>{h[0]}</td><td>{h[1]}</td><td>{h[2]}</td><td>{h[3]}</td><td style='color:var(--danger); font-weight:600;'>{h[4]:,.2f} TL</td><td style='color:var(--success); font-weight:600;'>{h[5]:,.2f} TL</td><td style='font-weight:bold;'>{bakiye:,.2f} TL</td></tr>"
+        detay_btn = f"<a href='/fatura/{h[6]}' class='btn btn-outline btn-sm'><i class='fas fa-eye'></i> Detay</a>" if h[6] else ""
+        trs += f"<tr><td>{h[0]}</td><td>{h[1]}</td><td>{h[2]}</td><td>{h[3]}</td><td style='color:var(--danger); font-weight:600;'>{h[4]:,.2f} TL</td><td style='color:var(--success); font-weight:600;'>{h[5]:,.2f} TL</td><td style='font-weight:bold;'>{bakiye:,.2f} TL</td><td>{detay_btn}</td></tr>"
         
     durum = f"<span class='badge badge-success'>Alacaklıyız: {bakiye:,.2f} TL</span>" if bakiye >= 0 else f"<span class='badge badge-danger'>Borçluyuz: {abs(bakiye):,.2f} TL</span>"
     
@@ -846,8 +838,8 @@ def cari_ekstre(cid):
     </div>
     <div class="card" style="padding:0; overflow:hidden;">
         <div class="table-responsive">
-            <table><tr><th>Tarih</th><th>Hareket Türü</th><th>Belge / Açıklama</th><th>Vade Tarihi</th><th>Borç</th><th>Alacak</th><th>Bakiye</th></tr>{trs}
-            <tr style="background:#f8f9fa; font-weight:bold; font-size:16px;"><td colspan="4" style="text-align:right;">TOPLAMLAR</td><td style="color:var(--danger);">{tb:,.2f} TL</td><td style="color:var(--success);">{ta:,.2f} TL</td><td>{bakiye:,.2f} TL</td></tr></table>
+            <table><tr><th>Tarih</th><th>Hareket Türü</th><th>Belge / Açıklama</th><th>Vade Tarihi</th><th>Borç</th><th>Alacak</th><th>Bakiye</th><th>İşlem</th></tr>{trs}
+            <tr style="background:#f8f9fa; font-weight:bold; font-size:16px;"><td colspan="4" style="text-align:right;">TOPLAMLAR</td><td style="color:var(--danger);">{tb:,.2f} TL</td><td style="color:var(--success);">{ta:,.2f} TL</td><td>{bakiye:,.2f} TL</td><td></td></tr></table>
         </div>
     </div>""")
 

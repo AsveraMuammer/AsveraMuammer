@@ -14,6 +14,8 @@ if DATABASE_URL and DATABASE_URL.startswith("postgres://"):
 
 
 def get_db():
+    if not DATABASE_URL:
+        raise RuntimeError("DATABASE_URL ortam değişkeni tanımlı değil.")
     return psycopg2.connect(DATABASE_URL, cursor_factory=DictCursor)
 
 
@@ -188,7 +190,11 @@ def init_db():
     );
     """)
 
-    for tbl in ["urunler", "cariler", "faturalar", "kasa", "banka", "dekontlar", "cek_senet", "is_emirleri", "sabit_giderler", "servis_kayitlari", "pazaryeri_siparisler", "siparisler"]:
+    for tbl in [
+        "urunler", "cariler", "faturalar", "kasa", "banka", "dekontlar",
+        "cek_senet", "is_emirleri", "sabit_giderler", "servis_kayitlari",
+        "pazaryeri_siparisler", "siparisler"
+    ]:
         c.execute(f"ALTER TABLE {tbl} ADD COLUMN IF NOT EXISTS donem TEXT DEFAULT '2026';")
 
     c.execute("INSERT INTO sirketler (ad) VALUES ('ASVERA') ON CONFLICT (ad) DO NOTHING;")
@@ -206,7 +212,9 @@ def init_db():
     c.execute("SELECT id FROM cariler WHERE donem='2026' AND kod='120-01'")
     cari = c.fetchone()
     if not cari:
-        c.execute("INSERT INTO cariler (donem, kod, ad, tip, iskonto_orani, risk_limiti) VALUES ('2026', '120-01', 'ANADOLU YAPI MARKET A.Ş.', 'musteri', 10, 250000) RETURNING id")
+        c.execute(
+            "INSERT INTO cariler (donem, kod, ad, tip, iskonto_orani, risk_limiti) VALUES ('2026', '120-01', 'ANADOLU YAPI MARKET A.Ş.', 'musteri', 10, 250000) RETURNING id"
+        )
         cari_id = c.fetchone()["id"]
     else:
         cari_id = cari["id"]
@@ -244,7 +252,7 @@ BASE = """<!doctype html>
 <title>Opak ERP Software V.3 | ASVERA</title>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
 <style>
-* { box-sizing: border-box; }
+*, *::before, *::after { box-sizing: border-box; }
 html, body {
   margin: 0; padding: 0; height: 100%;
   font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
@@ -465,7 +473,6 @@ def donem_devri():
         if kaynak == hedef:
             mesaj = "<div class='badge bg-err' style='padding:8px;margin-bottom:10px;'>Kaynak ve hedef dönem aynı olamaz.</div>"
         else:
-            # 1. Stok devri
             c.execute("SELECT kod, ad, kategori, birim, gtip, alis_fiyat, satis_fiyat, kritik_stok, stok FROM urunler WHERE donem=%s", (kaynak,))
             for u in c.fetchall():
                 c.execute("""
@@ -474,7 +481,6 @@ def donem_devri():
                     ON CONFLICT (donem, kod) DO UPDATE SET stok = EXCLUDED.stok, alis_fiyat = EXCLUDED.alis_fiyat, satis_fiyat = EXCLUDED.satis_fiyat
                 """, (hedef, u["kod"], u["ad"], u["kategori"], u["birim"], u["gtip"], u["alis_fiyat"], u["satis_fiyat"], u["kritik_stok"], u["stok"]))
 
-            # 2. Cari devri
             c.execute("SELECT kod, ad, tip, vergi_no, risk_limiti, iskonto_orani, telefon FROM cariler WHERE donem=%s", (kaynak,))
             for cr in c.fetchall():
                 c.execute("""
@@ -483,7 +489,6 @@ def donem_devri():
                     ON CONFLICT (donem, kod) DO NOTHING
                 """, (hedef, cr["kod"], cr["ad"], cr["tip"], cr["vergi_no"], cr["risk_limiti"], cr["iskonto_orani"], cr["telefon"]))
 
-            # 3. Kasa & Banka bakiye devri
             c.execute("SELECT ad, doviz, bakiye FROM kasa WHERE donem=%s", (kaynak,))
             for k in c.fetchall():
                 c.execute("""
@@ -592,7 +597,7 @@ def stok():
         c.execute("""
             INSERT INTO urunler (donem, kod, ad, kategori, birim, gtip, alis_fiyat, satis_fiyat, kritik_stok, stok)
             VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-            ON CONFLICT (donem, kod) DO UPDATE SET ad=EXCLUDED.ad, stok=EXCLUDED.stok
+            ON CONFLICT (donem, kod) DO UPDATE SET ad=EXCLUDED.ad, kategori=EXCLUDED.kategori, alis_fiyat=EXCLUDED.alis_fiyat, satis_fiyat=EXCLUDED.satis_fiyat, stok=EXCLUDED.stok
         """, (d, request.form["kod"].strip(), request.form["ad"].strip(), request.form.get("kategori", "Merdiven"), request.form.get("birim", "Adet"), request.form.get("gtip", ""), float(request.form.get("alis_fiyat", 0) or 0), float(request.form.get("satis_fiyat", 0) or 0), float(request.form.get("kritik_stok", 10) or 10), float(request.form.get("stok", 0) or 0)))
         conn.commit()
     c.execute("SELECT * FROM urunler WHERE donem=%s ORDER BY id DESC", (d,))
@@ -685,7 +690,7 @@ def yeni_fatura():
         tip = request.form["tip"]
         tarih = request.form["tarih"]
         toplam = miktar * birim_fiyat * (1 + kdv / 100.0)
-        no = request.form.get("no") or f"{d}-{int(datetime.now().timestamp())}"
+        no = (request.form.get("no") or "").strip() or f"{d}-{int(datetime.now().timestamp())}"
         c.execute("INSERT INTO faturalar (donem, no, tarih, vade_tarihi, cari_id, tip, belge_turu, toplam) VALUES (%s,%s,%s,%s,%s,%s,'E-Fatura',%s) RETURNING id",
                   (d, no, tarih, tarih, cari_id, tip, toplam))
         fid = c.fetchone()["id"]
@@ -699,7 +704,7 @@ def yeni_fatura():
         c.close(); conn.close()
         return redirect("/faturalar")
     c.execute("SELECT id, kod, ad FROM cariler WHERE donem=%s ORDER BY ad", (d,)); cariler = c.fetchall()
-    c.execute("SELECT id, kod, ad FROM urunler WHERE donem=%s ORDER BY ad", (d,)); urunler = c.fetchall()
+    c.execute("SELECT id, kod, ad FROM urunler WHERE donem=%s ORDER BY kod", (d,)); urunler = c.fetchall()
     c.close(); conn.close()
     return page(f"""
     <div class="win-panel"><div class="win-header"><h2>Fatura Girişi (Dönem: {d})</h2></div>
@@ -726,7 +731,7 @@ def faturalar():
     c.execute("SELECT f.*, c.ad as cari_ad FROM faturalar f LEFT JOIN cariler c ON c.id=f.cari_id WHERE f.donem=%s ORDER BY f.id DESC", (d,))
     liste = c.fetchall()
     c.close(); conn.close()
-    rows = "".join(f"<tr><td>{f['donem']}</td><td><strong>{f['no']}</strong></td><td>{f['tip'].upper()}</td><td>{f['tarih']}</td><td>{f['cari_ad'] or '-'}</td><td><strong>{float(f['toplam']):,.2f} ₺</strong></td></tr>" for f in liste)
+    rows = "".join(f"<tr><td>{f['donem']}</td><td><strong>{f['no']}</strong></td><td>{(f['tip'] or '').upper()}</td><td>{f['tarih']}</td><td>{f['cari_ad'] or '-'}</td><td><strong>{float(f['toplam']):,.2f} ₺</strong></td></tr>" for f in liste)
     return page(f"""<div class="win-panel"><div class="win-header"><h2>Fatura Rapor (Dönem: {d})</h2><a href="/fatura/yeni" class="btn btn-blue">+ Yeni Fatura</a></div><table><tr><th>Dönem</th><th>No</th><th>Yön</th><th>Tarih</th><th>Cari</th><th>Toplam</th></tr>{rows}</table></div>""", tab="Fatura Rapor")
 
 
@@ -885,7 +890,7 @@ def perakende():
         if row:
             fiyat = float(row["satis_fiyat"])
             c.execute("UPDATE urunler SET stok = stok - %s WHERE id=%s AND donem=%s", (mik, uid, d))
-            c.execute("UPDATE kasa SET bakiye = bakiye + %s WHERE donem=%s", (fiyat * mik, d))
+            c.execute("INSERT INTO kasa (donem, ad, doviz, bakiye) VALUES (%s, 'MERKEZ TL KASA', 'TRY', %s) ON CONFLICT (donem, ad) DO UPDATE SET bakiye = kasa.bakiye + EXCLUDED.bakiye", (d, fiyat * mik))
         conn.commit()
     c.execute("SELECT id, kod, ad, satis_fiyat FROM urunler WHERE donem=%s ORDER BY ad", (d,)); urunler = c.fetchall()
     c.close(); conn.close()
@@ -905,10 +910,10 @@ def perakende():
 def muhasebe():
     d = aktif_donem()
     conn = get_db(); c = conn.cursor()
-    c.execute("SELECT COALESCE(SUM(toplam),0) FROM faturalar WHERE tip='satis' AND donem=%s", (d,)); satis = float(c.fetchone()[0])
-    c.execute("SELECT COALESCE(SUM(toplam),0) FROM faturalar WHERE tip='alis' AND donem=%s", (d,)); alis = float(c.fetchone()[0])
-    c.execute("SELECT COALESCE(SUM(bakiye),0) FROM kasa WHERE donem=%s", (d,)); kasa_b = float(c.fetchone()[0])
-    c.execute("SELECT COALESCE(SUM(bakiye),0) FROM banka WHERE donem=%s", (d,)); banka_b = float(c.fetchone()[0])
+    c.execute("SELECT COALESCE(SUM(toplam),0) AS t FROM faturalar WHERE tip='satis' AND donem=%s", (d,)); satis = float(c.fetchone()["t"])
+    c.execute("SELECT COALESCE(SUM(toplam),0) AS t FROM faturalar WHERE tip='alis' AND donem=%s", (d,)); alis = float(c.fetchone()["t"])
+    c.execute("SELECT COALESCE(SUM(bakiye),0) AS t FROM kasa WHERE donem=%s", (d,)); kasa_b = float(c.fetchone()["t"])
+    c.execute("SELECT COALESCE(SUM(bakiye),0) AS t FROM banka WHERE donem=%s", (d,)); banka_b = float(c.fetchone()["t"])
     c.close(); conn.close()
     mizan = [("100", "KASA HESABI", kasa_b, 0), ("102", "BANKALAR HESABI", banka_b, 0), ("120", "ALICILAR HESABI", satis, 0), ("320", "SATICILAR HESABI", 0, alis), ("600", "YURTİÇİ SATIŞLAR", 0, satis)]
     rows = "".join(f"<tr><td><strong>{k}</strong></td><td>{a}</td><td>{b:,.2f} ₺</td><td>{al:,.2f} ₺</td><td><strong>{b-al:,.2f} ₺</strong></td></tr>" for k, a, b, al in mizan)
@@ -923,7 +928,7 @@ def e_islemler():
     c.execute("SELECT f.*, c.ad as cari_ad FROM faturalar f LEFT JOIN cariler c ON c.id=f.cari_id WHERE f.donem=%s ORDER BY f.id DESC", (d,))
     liste = c.fetchall()
     c.close(); conn.close()
-    rows = "".join(f"<tr><td>{f['donem']}</td><td>{f['no']}</td><td>{f['belge_turu']}</td><td>{f['tip'].upper()}</td><td>{f['cari_ad'] or '-'}</td><td>{float(f['toplam']):,.2f} ₺</td></tr>" for f in liste)
+    rows = "".join(f"<tr><td>{f['donem']}</td><td>{f['no']}</td><td>{f['belge_turu']}</td><td>{(f['tip'] or '').upper()}</td><td>{f['cari_ad'] or '-'}</td><td>{float(f['toplam']):,.2f} ₺</td></tr>" for f in liste)
     return page(f"""<div class="win-panel"><div class="win-header"><h2>E-İşlemler (Dönem: {d})</h2></div><table><tr><th>Dönem</th><th>No</th><th>Belge</th><th>Yön</th><th>Cari</th><th>Tutar</th></tr>{rows}</table></div>""", tab="E-İşlemler")
 
 
@@ -1017,9 +1022,9 @@ def sabit_giderler():
 def finans_raporlar():
     d = aktif_donem()
     conn = get_db(); c = conn.cursor()
-    c.execute("SELECT COALESCE(SUM(toplam),0) FROM faturalar WHERE tip='satis' AND donem=%s", (d,)); satis = float(c.fetchone()[0])
-    c.execute("SELECT COALESCE(SUM(toplam),0) FROM faturalar WHERE tip='alis' AND donem=%s", (d,)); alis = float(c.fetchone()[0])
-    c.execute("SELECT COALESCE(SUM(tutar),0) FROM sabit_giderler WHERE donem=%s", (d,)); sabit = float(c.fetchone()[0])
+    c.execute("SELECT COALESCE(SUM(toplam),0) AS t FROM faturalar WHERE tip='satis' AND donem=%s", (d,)); satis = float(c.fetchone()["t"])
+    c.execute("SELECT COALESCE(SUM(toplam),0) AS t FROM faturalar WHERE tip='alis' AND donem=%s", (d,)); alis = float(c.fetchone()["t"])
+    c.execute("SELECT COALESCE(SUM(tutar),0) AS t FROM sabit_giderler WHERE donem=%s", (d,)); sabit = float(c.fetchone()["t"])
     c.close(); conn.close()
     return page(f"""
     <div class="win-panel"><div class="win-header"><h2>Dönem Finansal Raporu (Dönem: {d})</h2></div>

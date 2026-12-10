@@ -103,8 +103,12 @@ def init_db():
     );
     """)
     
-    for tbl in ["urunler", "cariler", "faturalar", "kasa", "banka", "dekontlar", "cek_senet", "is_emirleri", "sabit_giderler", "servis_kayitlari", "pazaryeri_siparisler", "siparisler"]:
-        try: c.execute(f"ALTER TABLE {tbl} ADD COLUMN IF NOT EXISTS donem TEXT DEFAULT '2026';")
+    # --- KRİTİK DÜZELTME: Eski verileri 2026 dönemine taşı ---
+    tablolar = ["urunler", "cariler", "faturalar", "kasa", "banka", "dekontlar", "cek_senet", "is_emirleri", "sabit_giderler", "servis_kayitlari", "pazaryeri_siparisler", "siparisler"]
+    for tbl in tablolar:
+        try: 
+            c.execute(f"ALTER TABLE {tbl} ADD COLUMN IF NOT EXISTS donem TEXT DEFAULT '2026';")
+            c.execute(f"UPDATE {tbl} SET donem = '2026' WHERE donem IS NULL OR donem = '';")
         except: pass
 
     c.execute("INSERT INTO sirketler (ad) VALUES ('ASVERA') ON CONFLICT (ad) DO NOTHING;")
@@ -149,6 +153,7 @@ def login_required(f):
         return f(*args, **kwargs)
     return decorated
 
+# (Aşağıdaki BASE ve diğer tüm fonksiyonlar aynı, sadece yukarıdaki init_db kısmı güncellendi)
 BASE = """<!doctype html>
 <html lang="tr">
 <head>
